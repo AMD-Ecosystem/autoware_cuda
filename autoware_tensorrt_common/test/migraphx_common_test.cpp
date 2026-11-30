@@ -1180,6 +1180,38 @@ TEST_F(MigraphxCommonTest, OutputThatMigraphxSqueezesAtOneRowRunsAtOtherRows)
   EXPECT_FALSE(trt->enqueueV3(stream_));
 }
 
+TEST_F(MigraphxCommonTest, ProgramWithAnotherOutputRankIsNotRun)
+{
+  // squeezed_declared.onnx: y = Squeeze(x) with no axes, declared [4], which it is with one row;
+  // with more rows y is [rows, 4]. The input is dynamic, so the constructor accepts the model and
+  // the program compiled for the profile's 8 rows, which gives y another rank, makes setup() fail.
+  // With an optimum of one row setup() succeeds, and a run at 8 rows is refused rather than
+  // written into a buffer sized for [4].
+  auto trt = std::make_unique<TrtCommon>(TrtCommonConfig(
+    (kDataDir / "squeezed_declared.onnx").string(), "fp32", enginePath("squeezed"), 1ULL << 26U));
+  expectDims(trt->getOutputDims(0), {4});
+  EXPECT_FALSE(trt->setup(rowsProfile(), nullptr));
+
+  auto one_row = std::make_unique<TrtCommon>(TrtCommonConfig(
+    (kDataDir / "squeezed_declared.onnx").string(), "fp32", enginePath("squeezed_one_row"),
+    1ULL << 26U));
+  ASSERT_TRUE(one_row->setup(
+    std::make_unique<std::vector<ProfileDims>>(
+      std::vector<ProfileDims>{ProfileDims("x", {2, {1, 4}}, {2, {1, 4}}, {2, {64, 4}})}),
+    nullptr));
+  const auto y = runRows(*one_row, 1, {});
+  ASSERT_EQ(y.size(), 4U);
+  for (std::size_t i = 0; i < y.size(); ++i) {
+    EXPECT_EQ(y[i], inputValue(i)) << "element " << i;
+  }
+  DeviceBuffer x_d(8 * 4);
+  DeviceBuffer y_d(8 * 4);
+  x_d.upload(std::vector<float>(8 * 4, 1.0F));
+  EXPECT_TRUE(one_row->setTensor("x", x_d.get(), {2, {8, 4}}));
+  EXPECT_TRUE(one_row->setTensorAddress("y", y_d.get()));
+  EXPECT_FALSE(one_row->enqueueV3(stream_));
+}
+
 TEST_F(MigraphxCommonTest, OneElementOutputKeepsTheRankTheModelDeclares)
 {
   // row_sums.onnx: y = the row sums of x [rows, 4], declared [rows]. With one row MIGraphX gives y
