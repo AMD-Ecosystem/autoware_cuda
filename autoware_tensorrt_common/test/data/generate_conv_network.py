@@ -12,13 +12,14 @@ pool_network.onnx has output dimensions that follow a dynamic one through a floo
 rows_relu.onnx and row_sums.onnx return outputs whose shapes follow the rows of the input, and the
 program of rows_reshaped.onnx stands in for one with another output rank cached under the key of
 rows_relu.onnx. squeezed_relu.onnx has the rank it declares at every number of rows but one,
-squeezed_declared.onnx only at one row. The scalar_sum models return a scalar, which the model
-declares or gives no shape; shapeless_output.onnx, squeezed.onnx and unsqueezed_scalar.onnx return
-an output the model gives no shape, and unsqueezed_scalar_declared.onnx one whose rank MIGraphX does
-not keep: the backend refuses all of these. scalar_scale.onnx takes a scalar input. activations.onnx
-and scaled_sigmoid.onnx check that operations can be kept out of fp16, rows_scaled.onnx and
-rows.onnx take inputs with no rows, and custom_op_network.onnx calls an operator that a plugin
-library registers. Each reference file holds the float32 outputs for the input the test builds (see
+squeezed_declared.onnx only at one row. rows_argmax.onnx returns an INT64 output and a static one.
+The scalar_sum models return a scalar, which the model declares or gives no shape;
+shapeless_output.onnx, squeezed.onnx and unsqueezed_scalar.onnx return an output the model gives no
+shape, and unsqueezed_scalar_declared.onnx one whose rank MIGraphX does not keep: the backend
+refuses all of these. scalar_scale.onnx takes a scalar input. activations.onnx and
+scaled_sigmoid.onnx check that operations can be kept out of fp16, rows_scaled.onnx and rows.onnx
+take inputs with no rows, and custom_op_network.onnx calls an operator that a plugin library
+registers. Each reference file holds the float32 outputs for the input the test builds (see
 `inputValue` in the test), computed here with numpy.
 
 Writes the files next to this script, so it can be run from anywhere.
@@ -312,6 +313,25 @@ graph = helper.make_graph(
 model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
 model.ir_version = 9
 save(model, "squeezed_declared.onnx")
+
+# Of x [rows, 4]: the index of the largest element of each row, an INT64 output [rows], and the
+# column sums kept as [1, 4], a static output of a model with a dynamic input.
+graph = helper.make_graph(
+    [
+        helper.make_node("ArgMax", ["x"], ["index"], axis=1, keepdims=0),
+        helper.make_node("ReduceSum", ["x", "axes"], ["column_sums"], keepdims=1),
+    ],
+    "rows_argmax",
+    [row_input],
+    [
+        helper.make_tensor_value_info("index", TensorProto.INT64, [ROWS]),
+        helper.make_tensor_value_info("column_sums", TensorProto.FLOAT, [1, 4]),
+    ],
+    initializer=[numpy_helper.from_array(np.array([0], np.int64), "axes")],
+)
+model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+model.ir_version = 9
+save(model, "rows_argmax.onnx")
 
 # Outputs the model gives no shape, of x [rows, 4]: its ReLU, and Squeeze with no axes, which drops
 # the rows dimension only when there is one row. The ONNX checker requires a shape for graph

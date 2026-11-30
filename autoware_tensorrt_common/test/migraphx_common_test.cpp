@@ -1237,6 +1237,66 @@ TEST_F(MigraphxCommonTest, OneElementOutputKeepsTheRankTheModelDeclares)
   }
 }
 
+TEST_F(MigraphxCommonTest, Int64AndStaticOutputsOfADynamicModelAreWrittenInPlace)
+{
+  // rows_argmax.onnx: of x [rows, 4], index = the largest element of each row, INT64 [rows], and
+  // column_sums [1, 4], static though the input is dynamic. Each is written into a buffer of its
+  // reported size with a guard region after it.
+  static constexpr std::size_t kGuard = 1024;
+  static constexpr float kSentinel = -12345.0F;
+  auto trt = std::make_unique<TrtCommon>(TrtCommonConfig(
+    (kDataDir / "rows_argmax.onnx").string(), "fp32", enginePath("rows_argmax"), 1ULL << 26U));
+  expectDims(trt->getOutputDims(0), {-1});
+  expectDims(trt->getOutputDims(1), {1, 4});
+  ASSERT_TRUE(trt->setup(rowsProfile(), nullptr));
+  expectDims(trt->getOutputDims(0), {-1});
+  expectDims(trt->getOutputDims(1), {1, 4});
+  EXPECT_EQ(trt->getTensorDataType("index"), nvinfer1::DataType::kINT64);
+  EXPECT_EQ(trt->getTensorDataType("column_sums"), nvinfer1::DataType::kFLOAT);
+
+  for (const int64_t rows : std::vector<int64_t>{8, 64, 1}) {
+    std::vector<float> x(rows * 4);
+    for (std::size_t i = 0; i < x.size(); ++i) {
+      x[i] = inputValue(i);
+    }
+    // Two floats hold one int64_t.
+    const auto index_floats = static_cast<std::size_t>(rows) * 2;
+    DeviceBuffer x_d(x.size());
+    DeviceBuffer index_d(index_floats + kGuard);
+    DeviceBuffer sums_d(4 + kGuard);
+    x_d.upload(x);
+    index_d.upload(std::vector<float>(index_floats + kGuard, kSentinel));
+    sums_d.upload(std::vector<float>(4 + kGuard, kSentinel));
+    EXPECT_TRUE(trt->setTensor("x", x_d.get(), {2, {rows, 4}}));
+    EXPECT_TRUE(trt->setTensorAddress("index", index_d.get()));
+    EXPECT_TRUE(trt->setTensorAddress("column_sums", sums_d.get()));
+    ASSERT_TRUE(trt->enqueueV3(stream_)) << "rows " << rows;
+    ASSERT_EQ(hipStreamSynchronize(stream_), hipSuccess);
+    const auto index_raw = index_d.download();
+    const auto sums = sums_d.download();
+    const auto untouched = [](const std::vector<float> & buffer, std::size_t from) {
+      return std::all_of(
+        buffer.begin() + static_cast<std::ptrdiff_t>(from), buffer.end(),
+        [](float v) { return v == kSentinel; });
+    };
+    EXPECT_TRUE(untouched(index_raw, index_floats)) << "rows " << rows;
+    EXPECT_TRUE(untouched(sums, 4)) << "rows " << rows;
+    std::vector<int64_t> index(rows);
+    std::memcpy(index.data(), index_raw.data(), index.size() * sizeof(int64_t));
+    for (int64_t r = 0; r < rows; ++r) {
+      const auto row = x.begin() + r * 4;
+      EXPECT_EQ(index[r], std::max_element(row, row + 4) - row) << "rows " << rows << ", row " << r;
+    }
+    for (int64_t c = 0; c < 4; ++c) {
+      float sum = 0.0F;
+      for (int64_t r = 0; r < rows; ++r) {
+        sum += x[r * 4 + c];
+      }
+      EXPECT_NEAR(sums[c], sum, 1e-5) << "rows " << rows << ", column " << c;
+    }
+  }
+}
+
 TEST_F(MigraphxCommonTest, CachedProgramWithOtherOutputDimsIsRebuilt)
 {
   // A program whose output has another rank, or another length where one is reported, cached
