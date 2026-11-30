@@ -1216,7 +1216,9 @@ TEST_F(MigraphxCommonTest, CachedProgramWithOtherOutputDimsIsRebuilt)
     replace_program(dir, "rows_reshaped.onnx", setup);
     const auto before = std::filesystem::last_write_time(programIn(dir));
     auto trt = makeAt(dir, dir / "model.onnx");
+    expectDims(trt->getOutputDims(0), {-1, 4});
     ASSERT_TRUE(setup(*trt));
+    expectDims(trt->getOutputDims(0), {-1, 4});
     EXPECT_GT(std::filesystem::last_write_time(programIn(dir)), before)
       << "a program with another output rank was run";
     for (const int64_t rows : std::vector<int64_t>{64, 8, 3}) {

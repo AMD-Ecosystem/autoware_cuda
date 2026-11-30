@@ -5,8 +5,9 @@ conv_network.onnx is a small classifier with a dynamic batch: a 3x3 convolution,
 average pooling and a fully connected layer. It returns two outputs, `logits` and then `features`,
 so the order of the outputs is observable. Variants of it check that a cached program is rebuilt
 when the model changes (other weights, a renamed input, another input size) and that output
-dimensions the model leaves symbolic are filled in when every input is static; the program of the variant with three
-classes stands in for a foreign program cached under the key of conv_network.onnx.
+dimensions the model leaves symbolic are filled in when every input is static; the program of the
+variant with three classes stands in for a foreign program cached under the key of
+conv_network.onnx.
 pool_network.onnx has output dimensions that follow a dynamic one through a floor division.
 rows_relu.onnx and row_sums.onnx return outputs whose shapes follow the rows of the input, and the
 program of rows_reshaped.onnx stands in for one with another output rank cached under the key of
