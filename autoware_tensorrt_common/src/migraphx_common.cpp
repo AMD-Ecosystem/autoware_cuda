@@ -14,10 +14,12 @@
 
 // TrtCommon on AMD GPUs: the ONNX model is compiled and run with MIGraphX. A compiled program
 // takes the place of the TensorRT engine and is cached on disk next to the engine path. Every
-// output must have a shape in the model with at least one dimension, which MIGraphX keeps: MIGraphX
-// gives a scalar one element in one dimension and does not always give an output the rank the
-// model computes, so the constructor refuses a model with a scalar output, an output with no shape
-// or one that MIGraphX reads with another rank, naming the output.
+// output must have a shape in the model with at least one dimension: MIGraphX gives a scalar one
+// element in one dimension and does not always give an output the rank the model computes, so the
+// constructor refuses a model with a scalar output or an output with no shape, and, when every
+// input is static, an output that MIGraphX reads with another rank, naming the output. With a
+// dynamic input the rank is checked against each compiled program instead, so an output whose rank
+// MIGraphX changes at some input shapes fails setup() or enqueueV3() at those shapes.
 
 #include "autoware/tensorrt_common/logger.hpp"
 #include "autoware/tensorrt_common/tensorrt_common.hpp"
@@ -601,9 +603,11 @@ bool TrtCommon::initialize()
       parse_error.c_str());
     return false;
   }
-  // A program that gives an output another rank than the model could not be run.
+  // A program that gives an output another rank than the model could not be run. With a dynamic
+  // input the parse used lengths of its own choosing, so the rank is left to the check of each
+  // compiled program.
   const auto parsed_shapes = parsed->get_output_shapes();
-  if (parsed_shapes.size() == model->outputs.size()) {
+  if (!has_dynamic_input && parsed_shapes.size() == model->outputs.size()) {
     for (std::size_t o = 0; o < parsed_shapes.size(); ++o) {
       const auto & output = model->outputs[o];
       if (!parsed_shapes[o].dynamic() && parsed_shapes[o].lengths().size() != output.dims->size()) {

@@ -11,7 +11,8 @@ conv_network.onnx.
 pool_network.onnx has output dimensions that follow a dynamic one through a floor division.
 rows_relu.onnx and row_sums.onnx return outputs whose shapes follow the rows of the input, and the
 program of rows_reshaped.onnx stands in for one with another output rank cached under the key of
-rows_relu.onnx. The scalar_sum models return a scalar, which the model declares or gives no shape;
+rows_relu.onnx. squeezed_relu.onnx has the rank it declares at every number of rows but one. The
+scalar_sum models return a scalar, which the model declares or gives no shape;
 shapeless_output.onnx, squeezed.onnx and unsqueezed_scalar.onnx return an output the model gives no
 shape, and unsqueezed_scalar_declared.onnx one whose rank MIGraphX does not keep: the backend
 refuses all of these. scalar_scale.onnx takes a scalar input. activations.onnx and
@@ -262,10 +263,20 @@ for name, nodes, inputs, outputs, initializers in (
     model.ir_version = 9
     save(model, name)
 
-# Outputs of x [rows, 4] with a shape in the model: its ReLU, x reshaped to [rows * 4], and the row
-# sums [rows], which have one element when there is one row, as a scalar does.
+# Outputs of x [rows, 4] with a shape in the model: its ReLU, x reshaped to [rows * 4], the row
+# sums [rows], which have one element when there is one row, as a scalar does, and the ReLU of x
+# after Squeeze with no axes, which drops the rows dimension only when there is one row.
 for name, nodes, y_dims, initializers in (
     ("rows_relu.onnx", [helper.make_node("Relu", ["x"], ["y"])], [ROWS, 4], []),
+    (
+        "squeezed_relu.onnx",
+        [
+            helper.make_node("Squeeze", ["x"], ["squeezed"]),
+            helper.make_node("Relu", ["squeezed"], ["y"]),
+        ],
+        [ROWS, 4],
+        [],
+    ),
     (
         "rows_reshaped.onnx",
         [helper.make_node("Reshape", ["x", "flat"], ["y"])],

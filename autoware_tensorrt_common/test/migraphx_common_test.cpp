@@ -1130,7 +1130,8 @@ TEST_F(MigraphxCommonTest, OutputsWhoseRankMigraphxCannotKeepAreRefused)
 {
   // MIGraphX gives a scalar one element in one dimension, and does not always give an output the
   // rank the model computes, so the constructor refuses a model with an output that is a scalar,
-  // that the model gives no shape, or that MIGraphX reads with another rank, and logs why.
+  // that the model gives no shape, or, when every input is static (unsqueezed_scalar_declared),
+  // that MIGraphX reads with another rank, and logs why.
   const std::vector<std::pair<std::string, std::string>> cases{
     {"scalar_sum", "it is a scalar (rank 0)"},
     {"scalar_sum_static", "it is a scalar (rank 0)"},
@@ -1155,6 +1156,28 @@ TEST_F(MigraphxCommonTest, OutputsWhoseRankMigraphxCannotKeepAreRefused)
       << name << " logged:\n"
       << log;
   }
+}
+
+TEST_F(MigraphxCommonTest, OutputThatMigraphxSqueezesAtOneRowRunsAtOtherRows)
+{
+  // squeezed_relu.onnx: y = ReLU(Squeeze(x)) for x [rows, 4], declared [rows, 4]. MIGraphX drops
+  // the rows dimension only at one row, the length the constructor parses a dynamic dimension
+  // with, so the rank is checked against each compiled program instead of at construction: the
+  // model runs at other row counts and a run at one row is refused.
+  auto trt = std::make_unique<TrtCommon>(TrtCommonConfig(
+    (kDataDir / "squeezed_relu.onnx").string(), "fp32", enginePath("squeezed_relu"), 1ULL << 26U));
+  expectDims(trt->getOutputDims(0), {-1, 4});
+  ASSERT_TRUE(trt->setup(rowsProfile(), nullptr));
+  expectDims(trt->getOutputDims(0), {-1, 4});
+  for (const int64_t rows : std::vector<int64_t>{8, 64, 3}) {
+    expectRelu(runRows(*trt, rows, {rows, 4}), rows);
+  }
+  DeviceBuffer x_d(4);
+  DeviceBuffer y_d(4);
+  x_d.upload(std::vector<float>(4, 1.0F));
+  EXPECT_TRUE(trt->setTensor("x", x_d.get(), {2, {1, 4}}));
+  EXPECT_TRUE(trt->setTensorAddress("y", y_d.get()));
+  EXPECT_FALSE(trt->enqueueV3(stream_));
 }
 
 TEST_F(MigraphxCommonTest, OneElementOutputKeepsTheRankTheModelDeclares)
