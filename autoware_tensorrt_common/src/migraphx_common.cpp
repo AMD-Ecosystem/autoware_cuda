@@ -17,9 +17,10 @@
 // output must have a shape in the model with at least one dimension: MIGraphX gives a scalar one
 // element in one dimension and does not always give an output the rank the model computes, so the
 // constructor refuses a model with a scalar output or an output with no shape, and, when every
-// input is static, an output that MIGraphX reads with another rank, naming the output. With a
-// dynamic input the rank is checked against each compiled program instead, so an output whose rank
-// MIGraphX changes at some input shapes fails setup() or enqueueV3() at those shapes.
+// input is static and MIGraphX gives the model as many outputs as it declares, an output that
+// MIGraphX reads with a dynamic shape or with another rank, naming the output. The rank is also
+// checked against each compiled program, the only check when an input is dynamic, so an output
+// whose rank MIGraphX changes at some input shapes fails setup() or enqueueV3() at those shapes.
 
 #include "autoware/tensorrt_common/logger.hpp"
 #include "autoware/tensorrt_common/tensorrt_common.hpp"
@@ -603,21 +604,31 @@ bool TrtCommon::initialize()
       parse_error.c_str());
     return false;
   }
-  // A program that gives an output another rank than the model could not be run. With a dynamic
-  // input the parse used lengths of its own choosing, so the rank is left to the check of each
-  // compiled program.
+  // With every input static, the parse used the model's own lengths, so an output that MIGraphX
+  // gives a dynamic shape or another rank than the model could not be run. With a dynamic input
+  // the parse used lengths of its own choosing, so the rank is left to the check of each compiled
+  // program.
   const auto parsed_shapes = parsed->get_output_shapes();
   if (!has_dynamic_input && parsed_shapes.size() == model->outputs.size()) {
     for (std::size_t o = 0; o < parsed_shapes.size(); ++o) {
       const auto & output = model->outputs[o];
-      if (!parsed_shapes[o].dynamic() && parsed_shapes[o].lengths().size() != output.dims->size()) {
-        logger_->log(
-          nvinfer1::ILogger::Severity::kERROR,
-          "Output %s is not supported by the MIGraphX backend: it has %zu dimensions in the "
-          "model, but MIGraphX reads it as %s",
-          output.name.c_str(), output.dims->size(), lensRepr(parsed_shapes[o].lengths()).c_str());
-        return false;
+      const auto & shape = parsed_shapes[o];
+      std::string read_as;
+      if (shape.dynamic()) {
+        const auto rank = shape.dyn_dims().size();
+        read_as = "a dynamic shape with " + std::to_string(rank) +
+                  (rank == 1 ? " dimension" : " dimensions");
+      } else if (shape.lengths().size() != output.dims->size()) {
+        read_as = lensRepr(shape.lengths());
+      } else {
+        continue;
       }
+      logger_->log(
+        nvinfer1::ILogger::Severity::kERROR,
+        "Output %s is not supported by the MIGraphX backend: it has %zu dimensions in the model, "
+        "but MIGraphX reads it as %s",
+        output.name.c_str(), output.dims->size(), read_as.c_str());
+      return false;
     }
   }
   auto output_dims = outputDims(*model, *parsed, has_dynamic_input);

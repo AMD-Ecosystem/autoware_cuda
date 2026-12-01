@@ -15,7 +15,8 @@ rows_relu.onnx. squeezed_relu.onnx has the rank it declares at every number of r
 squeezed_declared.onnx only at one row. rows_argmax.onnx returns an INT64 output and a static one.
 The scalar_sum models return a scalar, which the model declares or gives no shape;
 shapeless_output.onnx, squeezed.onnx and unsqueezed_scalar.onnx return an output the model gives no
-shape, and unsqueezed_scalar_declared.onnx one whose rank MIGraphX does not keep: the backend
+shape, unsqueezed_scalar_declared.onnx one whose rank MIGraphX does not keep, and nonzero.onnx and
+nonzero_squeezed.onnx ones MIGraphX gives a dynamic shape though the input is static: the backend
 refuses all of these. scalar_scale.onnx takes a scalar input. activations.onnx and
 scaled_sigmoid.onnx check that operations can be kept out of fp16, rows_scaled.onnx and rows.onnx
 take inputs with no rows, and custom_op_network.onnx calls an operator that a plugin library
@@ -396,6 +397,29 @@ for name, y_dims in (
         onnx.save(model, str(here.with_name(name)))
     else:
         save(model, name)
+
+# The indices of the nonzero elements of x [4], [1, n], and those squeezed, both declared [1, n].
+# The input is static, but MIGraphX gives these outputs a dynamic shape, of one dimension when
+# squeezed.
+for name, nodes in (
+    ("nonzero.onnx", [helper.make_node("NonZero", ["x"], ["y"])]),
+    (
+        "nonzero_squeezed.onnx",
+        [
+            helper.make_node("NonZero", ["x"], ["indices"]),
+            helper.make_node("Squeeze", ["indices"], ["y"]),
+        ],
+    ),
+):
+    graph = helper.make_graph(
+        nodes,
+        "nonzero",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [4])],
+        [helper.make_tensor_value_info("y", TensorProto.INT64, [1, "n"])],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+    model.ir_version = 9
+    save(model, name)
 
 # y = x * s for x [rows, 4] and a scalar s.
 graph = helper.make_graph(

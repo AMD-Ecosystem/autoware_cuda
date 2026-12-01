@@ -1130,8 +1130,9 @@ TEST_F(MigraphxCommonTest, OutputsWhoseRankMigraphxCannotKeepAreRefused)
 {
   // MIGraphX gives a scalar one element in one dimension, and does not always give an output the
   // rank the model computes, so the constructor refuses a model with an output that is a scalar,
-  // that the model gives no shape, or, when every input is static (unsqueezed_scalar_declared),
-  // that MIGraphX reads with another rank, and logs why.
+  // that the model gives no shape, or, when every input is static, that MIGraphX reads with another
+  // rank (unsqueezed_scalar_declared) or with a dynamic shape (nonzero_squeezed, also of another
+  // rank, and nonzero), and logs why.
   const std::vector<std::pair<std::string, std::string>> cases{
     {"scalar_sum", "it is a scalar (rank 0)"},
     {"scalar_sum_static", "it is a scalar (rank 0)"},
@@ -1142,6 +1143,12 @@ TEST_F(MigraphxCommonTest, OutputsWhoseRankMigraphxCannotKeepAreRefused)
     {"unsqueezed_scalar", "the model gives it no shape"},
     {"unsqueezed_scalar_declared",
      "it has 2 dimensions in the model, but MIGraphX reads it as [1]"},
+    {"nonzero_squeezed",
+     "it has 2 dimensions in the model, but MIGraphX reads it as a dynamic shape with 1 "
+     "dimension"},
+    {"nonzero",
+     "it has 2 dimensions in the model, but MIGraphX reads it as a dynamic shape with 2 "
+     "dimensions"},
   };
   for (const auto & [name, reason] : cases) {
     ::testing::internal::CaptureStderr();
