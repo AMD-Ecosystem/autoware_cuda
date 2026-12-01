@@ -346,6 +346,18 @@ protected:
     return y;
   }
 
+  /// Check that `run` returns false and logs `message`.
+  template <typename Run>
+  static void expectRefused(Run run, const std::string & message)
+  {
+    ::testing::internal::CaptureStderr();
+    const bool succeeded = run();
+    const auto log = ::testing::internal::GetCapturedStderr();
+    EXPECT_FALSE(succeeded);
+    EXPECT_NE(log.find(message), std::string::npos) << "expected " << message << ", logged:\n"
+                                                    << log;
+  }
+
   /// Check `y` against the ReLU of the input x of `rows` rows.
   static void expectRelu(const std::vector<float> & y, const int64_t rows)
   {
@@ -1170,7 +1182,7 @@ TEST_F(MigraphxCommonTest, OutputThatMigraphxSqueezesAtOneRowRunsAtOtherRows)
   // squeezed_relu.onnx: y = ReLU(Squeeze(x)) for x [rows, 4], declared [rows, 4]. MIGraphX drops
   // the rows dimension only at one row, the length the constructor parses a dynamic dimension
   // with, so the rank is checked against each compiled program instead of at construction: the
-  // model runs at other row counts and a run at one row is refused.
+  // model runs at other row counts and a run at one row is refused for the rank of the program.
   auto trt = std::make_unique<TrtCommon>(TrtCommonConfig(
     (kDataDir / "squeezed_relu.onnx").string(), "fp32", enginePath("squeezed_relu"), 1ULL << 26U));
   expectDims(trt->getOutputDims(0), {-1, 4});
@@ -1184,7 +1196,10 @@ TEST_F(MigraphxCommonTest, OutputThatMigraphxSqueezesAtOneRowRunsAtOtherRows)
   x_d.upload(std::vector<float>(4, 1.0F));
   EXPECT_TRUE(trt->setTensor("x", x_d.get(), {2, {1, 4}}));
   EXPECT_TRUE(trt->setTensorAddress("y", y_d.get()));
-  EXPECT_FALSE(trt->enqueueV3(stream_));
+  expectRefused(
+    [&] { return trt->enqueueV3(stream_); },
+    "Fail to compile for new input shapes: Compiled program has shape [4] for output y, which does "
+    "not match its dimensions [-1, 4] as reported for the model");
 }
 
 TEST_F(MigraphxCommonTest, ProgramWithAnotherOutputRankIsNotRun)
@@ -1192,12 +1207,17 @@ TEST_F(MigraphxCommonTest, ProgramWithAnotherOutputRankIsNotRun)
   // squeezed_declared.onnx: y = Squeeze(x) with no axes, declared [4], which it is with one row;
   // with more rows y is [rows, 4]. The input is dynamic, so the constructor accepts the model and
   // the program compiled for the profile's 8 rows, which gives y another rank, makes setup() fail.
-  // With an optimum of one row setup() succeeds, and a run at 8 rows is refused rather than
-  // written into a buffer sized for [4].
+  // With an optimum of one row setup() succeeds, and a run at 8 rows is refused for the rank of
+  // its program and writes nothing into a buffer sized for [4] or the guard region after it.
+  static constexpr std::size_t kGuard = 1024;
+  static constexpr float kSentinel = -12345.0F;
   auto trt = std::make_unique<TrtCommon>(TrtCommonConfig(
     (kDataDir / "squeezed_declared.onnx").string(), "fp32", enginePath("squeezed"), 1ULL << 26U));
   expectDims(trt->getOutputDims(0), {4});
-  EXPECT_FALSE(trt->setup(rowsProfile(), nullptr));
+  expectRefused(
+    [&] { return trt->setup(rowsProfile(), nullptr); },
+    "Fail to build engine: Compiled program has shape [8, 4] for output y, which does not match "
+    "its dimensions [4] as reported for the model");
 
   auto one_row = std::make_unique<TrtCommon>(TrtCommonConfig(
     (kDataDir / "squeezed_declared.onnx").string(), "fp32", enginePath("squeezed_one_row"),
@@ -1212,11 +1232,18 @@ TEST_F(MigraphxCommonTest, ProgramWithAnotherOutputRankIsNotRun)
     EXPECT_EQ(y[i], inputValue(i)) << "element " << i;
   }
   DeviceBuffer x_d(8 * 4);
-  DeviceBuffer y_d(8 * 4);
+  DeviceBuffer y_d(4 + kGuard);
   x_d.upload(std::vector<float>(8 * 4, 1.0F));
+  y_d.upload(std::vector<float>(4 + kGuard, kSentinel));
   EXPECT_TRUE(one_row->setTensor("x", x_d.get(), {2, {8, 4}}));
   EXPECT_TRUE(one_row->setTensorAddress("y", y_d.get()));
-  EXPECT_FALSE(one_row->enqueueV3(stream_));
+  expectRefused(
+    [&] { return one_row->enqueueV3(stream_); },
+    "Fail to compile for new input shapes: Compiled program has shape [8, 4] for output y, which "
+    "does not match its dimensions [4] as reported for the model");
+  ASSERT_EQ(hipStreamSynchronize(stream_), hipSuccess);
+  const auto after = y_d.download();
+  EXPECT_TRUE(std::all_of(after.begin(), after.end(), [](float v) { return v == kSentinel; }));
 }
 
 TEST_F(MigraphxCommonTest, OneElementOutputKeepsTheRankTheModelDeclares)
