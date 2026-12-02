@@ -4,9 +4,9 @@ project(autoware_cuda_utils)
 find_package(autoware_cmake REQUIRED)
 autoware_package()
 
-option(AUTOWARE_CUDA_USE_HIP "Build with HIP for AMD GPUs even if CUDA is found" OFF)
+option(AUTOWARE_HIP "Build with HIP for AMD GPUs even if CUDA is found" OFF)
 
-if(NOT AUTOWARE_CUDA_USE_HIP)
+if(NOT AUTOWARE_HIP)
   find_package(CUDA)
 endif()
 
@@ -14,8 +14,8 @@ if(NOT CUDA_FOUND)
   find_package(hip CONFIG QUIET PATHS $ENV{ROCM_PATH} /opt/rocm)
   find_package(rocthrust CONFIG QUIET PATHS $ENV{ROCM_PATH} /opt/rocm)
   if(NOT hip_FOUND OR NOT rocthrust_FOUND)
-    if(AUTOWARE_CUDA_USE_HIP)
-      message(FATAL_ERROR "AUTOWARE_CUDA_USE_HIP is ON, but HIP or rocThrust is not found. "
+    if(AUTOWARE_HIP)
+      message(FATAL_ERROR "AUTOWARE_HIP is ON, but HIP or rocThrust is not found. "
         "Add the ROCm prefix to CMAKE_PREFIX_PATH or set ROCM_PATH.")
     endif()
     message(WARNING "cuda is not found, so the autoware_cuda_utils package won't be built.")

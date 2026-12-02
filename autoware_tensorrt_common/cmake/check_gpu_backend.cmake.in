@@ -33,24 +33,24 @@ function(autoware_tensorrt_common_check_gpu_backend)
     endif()
     if(_found_cuda)
       list(JOIN _found_cuda ", " _found_cuda)
-      if(AUTOWARE_CUDA_USE_HIP)
+      if(AUTOWARE_HIP)
         set(_remedy "Find the find_package(CUDA), find_package(CUDAToolkit) or "
           "enable_language(CUDA) that runs for ${PROJECT_NAME} or one of its "
-          "dependencies, and skip it when AUTOWARE_CUDA_USE_HIP is ON.")
+          "dependencies, and skip it when AUTOWARE_HIP is ON.")
       else()
         set(_remedy "Configure ${PROJECT_NAME} with "
-          "-DAUTOWARE_CUDA_USE_HIP=ON, or rebuild autoware_tensorrt_common "
+          "-DAUTOWARE_HIP=ON, or rebuild autoware_tensorrt_common "
           "with CUDA.")
       endif()
       message(FATAL_ERROR
         "autoware_tensorrt_common was built with HIP, but ${PROJECT_NAME} is "
         "configured for CUDA (${_found_cuda}). " ${_remedy})
     endif()
-  elseif(AUTOWARE_CUDA_USE_HIP OR "HIP" IN_LIST _languages)
+  elseif(AUTOWARE_HIP OR "HIP" IN_LIST _languages)
     message(FATAL_ERROR
       "autoware_tensorrt_common was built with CUDA, but ${PROJECT_NAME} is "
       "configured for HIP. Rebuild autoware_tensorrt_common with "
-      "-DAUTOWARE_CUDA_USE_HIP=ON, or configure ${PROJECT_NAME} for CUDA.")
+      "-DAUTOWARE_HIP=ON, or configure ${PROJECT_NAME} for CUDA.")
   endif()
 endfunction()
 

@@ -5,9 +5,9 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(tensorrt_cmake_module REQUIRED)
 
-option(AUTOWARE_CUDA_USE_HIP "Build with MIGraphX for AMD GPUs even if CUDA is found" OFF)
+option(AUTOWARE_HIP "Build with MIGraphX for AMD GPUs even if CUDA is found" OFF)
 
-if(NOT AUTOWARE_CUDA_USE_HIP)
+if(NOT AUTOWARE_HIP)
   find_package(CUDA)
   find_package(CUDAToolkit)
   find_package(TENSORRT)
@@ -23,8 +23,8 @@ if(NOT CUDAToolkit_FOUND)
     set(${PROJECT_NAME}_USE_HIP TRUE)
     set(${PROJECT_NAME}_BACKEND migraphx)
     message(STATUS "cuda is not found, building autoware_tensorrt_common with MIGraphX ${migraphx_VERSION}")
-  elseif(AUTOWARE_CUDA_USE_HIP)
-    message(FATAL_ERROR "AUTOWARE_CUDA_USE_HIP is ON, but HIP or MIGraphX is not found. "
+  elseif(AUTOWARE_HIP)
+    message(FATAL_ERROR "AUTOWARE_HIP is ON, but HIP or MIGraphX is not found. "
       "Add the ROCm and MIGraphX prefixes to CMAKE_PREFIX_PATH or set ROCM_PATH.")
   endif()
 endif()

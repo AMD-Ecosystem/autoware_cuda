@@ -78,7 +78,7 @@ colcon build --packages-up-to autoware_tensorrt_common \
   --cmake-args -DCMAKE_PREFIX_PATH=/opt/rocm -DCMAKE_HIP_ARCHITECTURES=gfx942
 ```
 
-Pass `-DAUTOWARE_CUDA_USE_HIP=ON` to build with MIGraphX on a machine that also has CUDA, and to every package that links `autoware_tensorrt_common` there. The installed package records the backend it was built with in `autoware_tensorrt_common_BACKEND` (`tensorrt` or `migraphx`) and `autoware_tensorrt_common_USE_HIP`, and stops the configuration of a package that links it with the other one. ROCm or MIGraphX installed outside `/opt/rocm` needs its prefix in `CMAKE_PREFIX_PATH`.
+Pass `-DAUTOWARE_HIP=ON` to build with MIGraphX on a machine that also has CUDA, and to every package that links `autoware_tensorrt_common` there. The installed package records the backend it was built with in `autoware_tensorrt_common_BACKEND` (`tensorrt` or `migraphx`) and `autoware_tensorrt_common_USE_HIP`, and stops the configuration of a package that links it with the other one. ROCm or MIGraphX installed outside `/opt/rocm` needs its prefix in `CMAKE_PREFIX_PATH`.
 
 What differs from TensorRT:
 
