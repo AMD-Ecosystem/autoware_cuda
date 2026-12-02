@@ -15,12 +15,12 @@ rows_relu.onnx. squeezed_relu.onnx has the rank it declares at every number of r
 squeezed_declared.onnx only at one row. rows_argmax.onnx returns an INT64 output and a static one.
 The scalar_sum models return a scalar, which the model declares or gives no shape;
 shapeless_output.onnx, squeezed.onnx and unsqueezed_scalar.onnx return an output the model gives no
-shape, unsqueezed_scalar_declared.onnx one whose rank MIGraphX does not keep, and nonzero.onnx and
-nonzero_squeezed.onnx ones MIGraphX gives a dynamic shape though the input is static: the backend
-refuses all of these. scalar_scale.onnx takes a scalar input. activations.onnx and
-scaled_sigmoid.onnx check that operations can be kept out of fp16, rows_scaled.onnx and rows.onnx
-take inputs with no rows, and custom_op_network.onnx calls an operator that a plugin library
-registers. Each reference file holds the float32 outputs for the input the test builds (see
+shape, unsqueezed_scalar_declared.onnx one whose rank MIGraphX does not keep, and nonzero.onnx,
+nonzero_squeezed.onnx and nonzero_squeezed_1d.onnx ones MIGraphX gives a dynamic shape though the
+input is static: the backend refuses all of these. scalar_scale.onnx takes a scalar input.
+activations.onnx and scaled_sigmoid.onnx check that operations can be kept out of fp16,
+rows_scaled.onnx and rows.onnx take inputs with no rows, and custom_op_network.onnx calls an
+operator that a plugin library registers. Each reference file holds the float32 outputs for the input the test builds (see
 `inputValue` in the test), computed here with numpy.
 
 Writes the files next to this script, so it can be run from anywhere.
@@ -398,24 +398,23 @@ for name, y_dims in (
     else:
         save(model, name)
 
-# The indices of the nonzero elements of x [4], [1, n], and those squeezed, both declared [1, n].
+# The indices of the nonzero elements of x [4], [1, n], and those squeezed, declared [1, n] or [n].
 # The input is static, but MIGraphX gives these outputs a dynamic shape, of one dimension when
 # squeezed.
-for name, nodes in (
-    ("nonzero.onnx", [helper.make_node("NonZero", ["x"], ["y"])]),
-    (
-        "nonzero_squeezed.onnx",
-        [
-            helper.make_node("NonZero", ["x"], ["indices"]),
-            helper.make_node("Squeeze", ["indices"], ["y"]),
-        ],
-    ),
+squeezed_nonzero = [
+    helper.make_node("NonZero", ["x"], ["indices"]),
+    helper.make_node("Squeeze", ["indices"], ["y"]),
+]
+for name, nodes, y_dims in (
+    ("nonzero.onnx", [helper.make_node("NonZero", ["x"], ["y"])], [1, "n"]),
+    ("nonzero_squeezed.onnx", squeezed_nonzero, [1, "n"]),
+    ("nonzero_squeezed_1d.onnx", squeezed_nonzero, ["n"]),
 ):
     graph = helper.make_graph(
         nodes,
         "nonzero",
         [helper.make_tensor_value_info("x", TensorProto.FLOAT, [4])],
-        [helper.make_tensor_value_info("y", TensorProto.INT64, [1, "n"])],
+        [helper.make_tensor_value_info("y", TensorProto.INT64, y_dims)],
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
     model.ir_version = 9

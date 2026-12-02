@@ -108,6 +108,11 @@ std::string lensRepr(const Lens & lens)
   return TensorInfo::dimsRepr(toDims(lens));
 }
 
+std::string rankRepr(std::size_t rank)
+{
+  return std::to_string(rank) + (rank == 1 ? " dimension" : " dimensions");
+}
+
 std::string migraphxVersion()
 {
   return std::to_string(MIGRAPHX_VERSION_MAJOR) + "." + std::to_string(MIGRAPHX_VERSION_MINOR) +
@@ -615,9 +620,7 @@ bool TrtCommon::initialize()
       const auto & shape = parsed_shapes[o];
       std::string read_as;
       if (shape.dynamic()) {
-        const auto rank = shape.dyn_dims().size();
-        read_as = "a dynamic shape with " + std::to_string(rank) +
-                  (rank == 1 ? " dimension" : " dimensions");
+        read_as = "a dynamic shape with " + rankRepr(shape.dyn_dims().size());
       } else if (shape.lengths().size() != output.dims->size()) {
         read_as = lensRepr(shape.lengths());
       } else {
@@ -625,9 +628,9 @@ bool TrtCommon::initialize()
       }
       logger_->log(
         nvinfer1::ILogger::Severity::kERROR,
-        "Output %s is not supported by the MIGraphX backend: it has %zu dimensions in the model, "
-        "but MIGraphX reads it as %s",
-        output.name.c_str(), output.dims->size(), read_as.c_str());
+        "Output %s is not supported by the MIGraphX backend: it has %s in the model, but MIGraphX "
+        "reads it as %s",
+        output.name.c_str(), rankRepr(output.dims->size()).c_str(), read_as.c_str());
       return false;
     }
   }

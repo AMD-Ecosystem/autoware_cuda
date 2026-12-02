@@ -1144,23 +1144,27 @@ TEST_F(MigraphxCommonTest, OutputsWhoseRankMigraphxCannotKeepAreRefused)
   // rank the model computes, so the constructor refuses a model with an output that is a scalar,
   // that the model gives no shape, or, when every input is static, that MIGraphX reads with another
   // rank (unsqueezed_scalar_declared) or with a dynamic shape (nonzero_squeezed, also of another
-  // rank, and nonzero), and logs why.
+  // rank, nonzero and nonzero_squeezed_1d), and logs why. Each reason is matched with what ends
+  // it, the period of its sentence or the end of the line, so a singular is told from a plural.
   const std::vector<std::pair<std::string, std::string>> cases{
-    {"scalar_sum", "it is a scalar (rank 0)"},
-    {"scalar_sum_static", "it is a scalar (rank 0)"},
-    {"scalar_sum_shapeless", "the model gives it no shape"},
-    {"scalar_sum_shapeless_static", "the model gives it no shape"},
-    {"shapeless_output", "the model gives it no shape"},
-    {"squeezed", "the model gives it no shape"},
-    {"unsqueezed_scalar", "the model gives it no shape"},
+    {"scalar_sum", "it is a scalar (rank 0)."},
+    {"scalar_sum_static", "it is a scalar (rank 0)."},
+    {"scalar_sum_shapeless", "the model gives it no shape."},
+    {"scalar_sum_shapeless_static", "the model gives it no shape."},
+    {"shapeless_output", "the model gives it no shape."},
+    {"squeezed", "the model gives it no shape."},
+    {"unsqueezed_scalar", "the model gives it no shape."},
     {"unsqueezed_scalar_declared",
-     "it has 2 dimensions in the model, but MIGraphX reads it as [1]"},
+     "it has 2 dimensions in the model, but MIGraphX reads it as [1]\n"},
     {"nonzero_squeezed",
      "it has 2 dimensions in the model, but MIGraphX reads it as a dynamic shape with 1 "
-     "dimension"},
+     "dimension\n"},
     {"nonzero",
      "it has 2 dimensions in the model, but MIGraphX reads it as a dynamic shape with 2 "
-     "dimensions"},
+     "dimensions\n"},
+    {"nonzero_squeezed_1d",
+     "it has 1 dimension in the model, but MIGraphX reads it as a dynamic shape with 1 "
+     "dimension\n"},
   };
   for (const auto & [name, reason] : cases) {
     ::testing::internal::CaptureStderr();
