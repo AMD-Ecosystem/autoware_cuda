@@ -20,8 +20,8 @@ nonzero_squeezed.onnx and nonzero_squeezed_1d.onnx ones MIGraphX gives a dynamic
 input is static: the backend refuses all of these. scalar_scale.onnx takes a scalar input.
 activations.onnx and scaled_sigmoid.onnx check that operations can be kept out of fp16,
 rows_scaled.onnx and rows.onnx take inputs with no rows, and custom_op_network.onnx calls an
-operator that a plugin library registers. Each reference file holds the float32 outputs for the input the test builds (see
-`inputValue` in the test), computed here with numpy.
+operator that a plugin library registers. Each reference file holds the float32 outputs for the
+input the test builds (see `inputValue` in the test), computed here with numpy.
 
 Writes the files next to this script, so it can be run from anywhere.
 
