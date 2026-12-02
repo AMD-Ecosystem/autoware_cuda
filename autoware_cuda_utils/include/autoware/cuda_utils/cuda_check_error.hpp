@@ -20,7 +20,7 @@
 #ifndef AUTOWARE__CUDA_UTILS__CUDA_CHECK_ERROR_HPP_
 #define AUTOWARE__CUDA_UTILS__CUDA_CHECK_ERROR_HPP_
 
-#include <cuda_runtime_api.h>
+#include "autoware/cuda_utils/cuda_runtime_compat.hpp"
 
 #include <sstream>
 #include <stdexcept>

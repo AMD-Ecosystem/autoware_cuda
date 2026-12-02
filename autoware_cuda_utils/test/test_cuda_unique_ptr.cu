@@ -14,9 +14,9 @@
 
 #include "autoware/cuda_utils/cuda_check_error.hpp"
 #include "autoware/cuda_utils/cuda_gtest_utils.hpp"
+#include "autoware/cuda_utils/cuda_runtime_compat.hpp"
 #include "autoware/cuda_utils/cuda_unique_ptr.hpp"
 
-#include <cuda_runtime_api.h>
 #include <gtest/gtest.h>
 
 class CudaUniquePtrTest : public autoware::cuda_utils::CudaTest

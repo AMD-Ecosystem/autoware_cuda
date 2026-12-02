@@ -38,13 +38,7 @@ if(CUDA_FOUND)
   set(${PROJECT_NAME}_USE_HIP FALSE)
 else()
   include(${CMAKE_CURRENT_LIST_DIR}/cmake/find_rocthrust.cmake)
-  # hip/include holds cuda_runtime_api.h and cuda_runtime.h headers that map to HIP.
-  target_include_directories(${PROJECT_NAME} INTERFACE
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/hip/include>
-    $<INSTALL_INTERFACE:include/${PROJECT_NAME}/hip>
-  )
   target_link_libraries(${PROJECT_NAME} INTERFACE autoware_cuda_utils::rocthrust_system)
-  install(DIRECTORY hip/include/ DESTINATION include/${PROJECT_NAME}/hip)
   set(${PROJECT_NAME}_GPU_CONFIG_EXTRAS cmake/find_rocthrust.cmake)
   set(${PROJECT_NAME}_USE_HIP TRUE)
 endif()

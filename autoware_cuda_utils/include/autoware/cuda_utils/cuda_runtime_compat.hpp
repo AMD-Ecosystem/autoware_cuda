@@ -12,121 +12,63 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The CUDA runtime names used by autoware_cuda_utils, mapped to their HIP equivalents.
+#ifndef AUTOWARE__CUDA_UTILS__CUDA_RUNTIME_COMPAT_HPP_
+#define AUTOWARE__CUDA_UTILS__CUDA_RUNTIME_COMPAT_HPP_
 
-#ifndef CUDA_RUNTIME_HIP_COMPAT_H_
-#define CUDA_RUNTIME_HIP_COMPAT_H_
+// Maps the CUDA runtime names used by this package to HIP when building for AMD GPUs.
+
+#if defined(__HIP_PLATFORM_AMD__)
+
+#include <hip/hip_runtime_api.h>
 
 // Types
-#ifndef cudaError_t
 #define cudaError_t hipError_t
-#endif
-#ifndef cudaStream_t
 #define cudaStream_t hipStream_t
-#endif
-#ifndef cudaMemPool_t
 #define cudaMemPool_t hipMemPool_t
-#endif
-#ifndef cudaMemPoolProps
 #define cudaMemPoolProps hipMemPoolProps
-#endif
-#ifndef cudaPointerAttributes
 #define cudaPointerAttributes hipPointerAttribute_t
-#endif
 
 // Constants
-#ifndef cudaSuccess
 #define cudaSuccess hipSuccess
-#endif
-#ifndef cudaErrorInvalidValue
 #define cudaErrorInvalidValue hipErrorInvalidValue
-#endif
-#ifndef cudaHostAllocDefault
 #define cudaHostAllocDefault hipHostAllocDefault
-#endif
-#ifndef cudaMemAllocationTypePinned
 #define cudaMemAllocationTypePinned hipMemAllocationTypePinned
-#endif
-#ifndef cudaMemLocationTypeDevice
 #define cudaMemLocationTypeDevice hipMemLocationTypeDevice
-#endif
-#ifndef cudaMemPoolAttrReleaseThreshold
 #define cudaMemPoolAttrReleaseThreshold hipMemPoolAttrReleaseThreshold
-#endif
-#ifndef cudaMemoryTypeHost
 #define cudaMemoryTypeHost hipMemoryTypeHost
-#endif
-#ifndef cudaMemoryTypeDevice
 #define cudaMemoryTypeDevice hipMemoryTypeDevice
-#endif
-#ifndef cudaStreamDefault
 #define cudaStreamDefault hipStreamDefault
-#endif
-#ifndef cudaStreamNonBlocking
 #define cudaStreamNonBlocking hipStreamNonBlocking
-#endif
 
 // Errors and devices
-#ifndef cudaGetErrorName
 #define cudaGetErrorName hipGetErrorName
-#endif
-#ifndef cudaGetErrorString
 #define cudaGetErrorString hipGetErrorString
-#endif
-#ifndef cudaGetDeviceCount
 #define cudaGetDeviceCount hipGetDeviceCount
-#endif
-#ifndef cudaPointerGetAttributes
 #define cudaPointerGetAttributes hipPointerGetAttributes
-#endif
 
 // Memory
-#ifndef cudaMalloc
 #define cudaMalloc hipMalloc
-#endif
-#ifndef cudaFree
 #define cudaFree hipFree
-#endif
-#ifndef cudaMemsetAsync
 #define cudaMemsetAsync hipMemsetAsync
-#endif
-#ifndef cudaHostAlloc
 #define cudaHostAlloc hipHostAlloc
-#endif
-#ifndef cudaFreeHost
 #define cudaFreeHost hipHostFree
-#endif
-#ifndef cudaMemPoolCreate
 #define cudaMemPoolCreate hipMemPoolCreate
-#endif
-#ifndef cudaMemPoolSetAttribute
 #define cudaMemPoolSetAttribute hipMemPoolSetAttribute
-#endif
-#ifndef cudaMallocFromPoolAsync
 #define cudaMallocFromPoolAsync hipMallocFromPoolAsync
-#endif
-#ifndef cudaFreeAsync
 #define cudaFreeAsync hipFreeAsync
-#endif
 
 // Streams
-#ifndef cudaStreamCreate
 #define cudaStreamCreate hipStreamCreate
-#endif
-#ifndef cudaStreamCreateWithFlags
 #define cudaStreamCreateWithFlags hipStreamCreateWithFlags
-#endif
-#ifndef cudaStreamDestroy
 #define cudaStreamDestroy hipStreamDestroy
-#endif
-#ifndef cudaStreamSynchronize
 #define cudaStreamSynchronize hipStreamSynchronize
-#endif
-#ifndef cudaStreamQuery
 #define cudaStreamQuery hipStreamQuery
-#endif
-#ifndef cudaStreamGetFlags
 #define cudaStreamGetFlags hipStreamGetFlags
+
+#else
+
+#include <cuda_runtime.h>
+
 #endif
 
-#endif  // CUDA_RUNTIME_HIP_COMPAT_H_
+#endif  // AUTOWARE__CUDA_UTILS__CUDA_RUNTIME_COMPAT_HPP_

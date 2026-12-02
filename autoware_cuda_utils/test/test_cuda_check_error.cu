@@ -13,8 +13,8 @@
 // limitations under the License.
 
 #include "autoware/cuda_utils/cuda_check_error.hpp"
+#include "autoware/cuda_utils/cuda_runtime_compat.hpp"
 
-#include <cuda_runtime_api.h>
 #include <gtest/gtest.h>
 
 #include <stdexcept>

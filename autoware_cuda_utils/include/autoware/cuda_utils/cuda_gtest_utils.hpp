@@ -20,7 +20,8 @@
 #ifndef AUTOWARE__CUDA_UTILS__CUDA_GTEST_UTILS_HPP_
 #define AUTOWARE__CUDA_UTILS__CUDA_GTEST_UTILS_HPP_
 
-#include <cuda_runtime.h>
+#include "autoware/cuda_utils/cuda_runtime_compat.hpp"
+
 #include <gtest/gtest.h>
 
 #define SKIP_TEST_IF_CUDA_UNAVAILABLE()                              \

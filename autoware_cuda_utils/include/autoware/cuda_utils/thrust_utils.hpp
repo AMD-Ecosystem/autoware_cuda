@@ -15,7 +15,8 @@
 #ifndef AUTOWARE__CUDA_UTILS__THRUST_UTILS_HPP_
 #define AUTOWARE__CUDA_UTILS__THRUST_UTILS_HPP_
 
-#include <cuda_runtime_api.h>
+#include "autoware/cuda_utils/cuda_runtime_compat.hpp"
+
 #include <thrust/count.h>
 #include <thrust/device_vector.h>
 #include <thrust/execution_policy.h>

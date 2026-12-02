@@ -134,10 +134,6 @@ if(BUILD_TESTING)
     target_compile_definitions(${PROJECT_NAME}_test PRIVATE
       DUMMY_ONNX_PATH="${CMAKE_CURRENT_SOURCE_DIR}/test/data/dummy_network.onnx"
     )
-    if(${PROJECT_NAME}_USE_HIP)
-      # The HIP build of autoware_cuda_utils puts its cuda_runtime_api.h on the target only.
-      target_link_libraries(${PROJECT_NAME}_test autoware_cuda_utils::autoware_cuda_utils)
-    endif()
   endif()
 
   if(${PROJECT_NAME}_USE_HIP)

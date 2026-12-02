@@ -21,8 +21,7 @@
 #define AUTOWARE__CUDA_UTILS__CUDA_MEMORY_POOL_HPP_
 
 #include "autoware/cuda_utils/cuda_check_error.hpp"
-
-#include <cuda_runtime_api.h>
+#include "autoware/cuda_utils/cuda_runtime_compat.hpp"
 
 namespace autoware::cuda_utils
 {
