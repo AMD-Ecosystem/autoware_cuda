@@ -16,7 +16,7 @@ endif()
 # Without CUDA, AMD GPUs run the models with MIGraphX through the same API.
 set(${PROJECT_NAME}_USE_HIP FALSE)
 set(${PROJECT_NAME}_BACKEND tensorrt)
-if(NOT CUDAToolkit_FOUND)
+if(NOT CUDA_FOUND AND NOT CUDAToolkit_FOUND)
   find_package(hip CONFIG QUIET PATHS $ENV{ROCM_PATH} /opt/rocm)
   find_package(migraphx CONFIG QUIET PATHS $ENV{ROCM_PATH} /opt/rocm)
   if(hip_FOUND AND migraphx_FOUND)
