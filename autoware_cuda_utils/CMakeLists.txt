@@ -21,7 +21,11 @@ if(NOT CUDA_FOUND)
     message(WARNING "cuda is not found, so the autoware_cuda_utils package won't be built.")
     return()
   endif()
-  message(STATUS "cuda is not found, building autoware_cuda_utils with HIP ${hip_VERSION}")
+  if(AUTOWARE_HIP)
+    message(STATUS "AUTOWARE_HIP is ON, building autoware_cuda_utils with HIP ${hip_VERSION}")
+  else()
+    message(STATUS "cuda is not found, building autoware_cuda_utils with HIP ${hip_VERSION}")
+  endif()
 endif()
 
 # The installed headers use Thrust and cuda_runtime_api.h, so consumers need both include paths.
