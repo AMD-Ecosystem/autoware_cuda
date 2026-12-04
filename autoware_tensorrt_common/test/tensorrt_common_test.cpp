@@ -155,9 +155,20 @@ TEST_F(TrtCommonIOTest, BuildingAnEngineLeavesTheConfiguredEnginePathUntouched)
   ASSERT_TRUE(setup(*trt, declaredProfileDims(), declaredNetworkIO()));
 
   EXPECT_EQ(trt->getTrtCommonConfig()->engine_path, enginePath("engine_path"));
+#ifdef AUTOWARE_TENSORRT_COMMON_MIGRAPHX
+  // MIGraphX writes its compiled program next to the engine path instead of the engine, and has no
+  // layer information to write.
+  bool program_written = false;
+  for (const auto & entry : std::filesystem::directory_iterator(work_dir_)) {
+    program_written |= entry.path().extension() == ".mxr" &&
+                       entry.path().filename().string().rfind("engine_path.", 0) == 0;
+  }
+  EXPECT_TRUE(program_written) << "the compiled program is written next to the engine";
+#else
   EXPECT_TRUE(std::filesystem::exists(enginePath("engine_path")));
   EXPECT_TRUE(std::filesystem::exists(work_dir_ / "engine_path.json"))
     << "the layer information is written next to the engine";
+#endif
 }
 
 TEST_F(TrtCommonIOTest, UndeclaredOptionalTensorIsDropped)
