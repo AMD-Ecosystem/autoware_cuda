@@ -80,6 +80,7 @@ public:
     calibrator_ = std::move(calibrator);
     calib_config_ = std::make_unique<const CalibrationConfig>(calib_config);
 
+// cspell: ignore migraphx
 #ifdef AUTOWARE_TENSORRT_COMMON_MIGRAPHX
     // MIGraphX calibrates int8 from the calibrator's batches alone and has no layers to adjust.
     int8_calibrator_ = calibrator_.get();

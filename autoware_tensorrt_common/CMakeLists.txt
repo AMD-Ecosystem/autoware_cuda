@@ -13,6 +13,7 @@ if(NOT AUTOWARE_HIP)
   find_package(TENSORRT)
 endif()
 
+# cspell: ignore migraphx, rocm
 # Without CUDA, AMD GPUs run the models with MIGraphX through the same API.
 set(${PROJECT_NAME}_USE_HIP FALSE)
 set(${PROJECT_NAME}_BACKEND tensorrt)

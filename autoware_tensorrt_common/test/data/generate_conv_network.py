@@ -28,7 +28,7 @@ Writes the files next to this script, so it can be run from anywhere.
 Usage: python3 generate_conv_network.py
 """
 
-# cspell:ignore opset, opsetid
+# cspell:ignore keepdims, migraphx, nfhw, opset, opsetid, tofile, unsqueezed
 
 import pathlib
 

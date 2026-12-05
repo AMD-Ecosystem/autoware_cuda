@@ -6,6 +6,8 @@ This package contains a library of common functions related to CUDA.
 
 ## AMD GPUs (ROCm)
 
+<!-- cspell: ignore dautoware, rocm -->
+
 When CUDA is not found, the package builds with HIP on ROCm instead, using rocThrust for Thrust. The headers include `autoware/cuda_utils/cuda_runtime_compat.hpp` in place of the CUDA runtime headers. With CUDA it includes `cuda_runtime.h`; with HIP it includes `hip/hip_runtime_api.h` and maps the CUDA runtime names this package uses to HIP. A package that uses other CUDA runtime names maps them itself. `.cu` sources are compiled as HIP.
 
 ```bash

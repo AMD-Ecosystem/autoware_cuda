@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// cspell: ignore migraphx, unsqueezed
+
 // Behavior of the MIGraphX backend that the shared IO tests do not reach: inference results,
 // IO order, dynamic shapes, precisions, the compiled program cache, and plugin libraries.
 

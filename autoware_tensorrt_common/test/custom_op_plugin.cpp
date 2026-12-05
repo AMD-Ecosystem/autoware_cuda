@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// cspell: ignore migraphx
+
 // A plugin library as migraphx_common_test loads it through `plugin_paths`: loading it registers
 // the MIGraphX operator AutowareTestFillSeven(input, output), which fills `output` with 7.
 

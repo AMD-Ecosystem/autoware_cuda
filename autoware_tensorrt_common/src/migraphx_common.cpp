@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// cspell: ignore asan, migraphx, sramecc, xnack
+
 // TrtCommon on AMD GPUs: the ONNX model is compiled and run with MIGraphX. A compiled program
 // takes the place of the TensorRT engine and is cached on disk next to the engine path. Every
 // output must have a shape in the model with at least one dimension: MIGraphX gives a scalar one

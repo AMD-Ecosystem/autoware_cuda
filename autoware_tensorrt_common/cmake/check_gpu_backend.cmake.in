@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# cspell: ignore dautoware, endfunction, migraphx
+
 # The GPU backend this package was built with. A consumer configured for the
 # other backend would compile these headers against one runtime and link the
 # other, so its configuration stops here instead.

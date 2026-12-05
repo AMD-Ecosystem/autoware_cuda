@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# cspell: ignore rocm, rocprim, rocthrust
+
 # The ROCm counterpart of find_cccl.cmake. ROCm installed outside /opt/rocm
 # needs its prefix in CMAKE_PREFIX_PATH or ROCM_PATH.
 

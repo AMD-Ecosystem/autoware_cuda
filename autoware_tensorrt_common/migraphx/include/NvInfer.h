@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// cspell: ignore migraphx
+
 // Stands in for TensorRT's NvInfer.h on ROCm builds, where autoware_tensorrt_common runs models
 // with MIGraphX and this directory is on the include path. It declares only the value types and
 // interfaces used by this package's headers and by the code that includes them; nothing that

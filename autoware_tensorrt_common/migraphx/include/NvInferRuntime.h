@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// cspell: ignore nvinferruntime
+
 // Stands in for TensorRT's NvInferRuntime.h on ROCm builds; see NvInfer.h.
 
 #ifndef NVINFERRUNTIME_H_

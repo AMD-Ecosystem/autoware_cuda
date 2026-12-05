@@ -155,6 +155,7 @@ TEST_F(TrtCommonIOTest, BuildingAnEngineLeavesTheConfiguredEnginePathUntouched)
   ASSERT_TRUE(setup(*trt, declaredProfileDims(), declaredNetworkIO()));
 
   EXPECT_EQ(trt->getTrtCommonConfig()->engine_path, enginePath("engine_path"));
+// cspell: ignore migraphx
 #ifdef AUTOWARE_TENSORRT_COMMON_MIGRAPHX
   // MIGraphX writes its compiled program next to the engine path instead of the engine, and has no
   // layer information to write.

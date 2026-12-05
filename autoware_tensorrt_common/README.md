@@ -71,6 +71,8 @@ return success;
 
 ## AMD GPUs (ROCm)
 
+<!-- cspell: ignore dautoware, migraphx, rocm -->
+
 When CUDA is not found, the package builds against [MIGraphX](https://github.com/ROCm/AMDMIGraphX) on ROCm instead, with the same classes and headers. The ROCm build puts `NvInfer.h`, `NvInferRuntime.h`, `NvInferRuntimeBase.h` and `NvOnnxParser.h` headers on the include path of every package that links `autoware_tensorrt_common`; they declare only the TensorRT types this API uses (`nvinfer1::Dims`, `DataType`, `TensorIOMode`, the logger, profiler and INT8 calibrator interfaces, and the network, layer and builder configuration interfaces that `getNetwork()` and `getBuilderConfig()` return), so code written against `TrtCommon` compiles unchanged. They define `NV_TENSORRT_MAJOR`, `NV_TENSORRT_MINOR` and `NV_TENSORRT_PATCH` as 10, 0 and 0, the TensorRT API level they follow; that is not a TensorRT version. A package that links the `autoware_tensorrt_common` target and includes any header of this package after reaching the real TensorRT headers stops with a compile error, since it would compile declarations that do not match the library. One that uses only the exported include directories, not the target, and puts the real TensorRT headers ahead of them is not caught, so such a package must not have TensorRT headers on its include path.
 
 ```bash

@@ -10,6 +10,7 @@ if(NOT AUTOWARE_HIP)
   find_package(CUDA)
 endif()
 
+# cspell: ignore rocm, rocthrust
 if(NOT CUDA_FOUND)
   find_package(hip CONFIG QUIET PATHS $ENV{ROCM_PATH} /opt/rocm)
   find_package(rocthrust CONFIG QUIET PATHS $ENV{ROCM_PATH} /opt/rocm)
