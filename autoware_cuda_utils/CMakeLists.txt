@@ -33,7 +33,7 @@ endif()
 add_library(${PROJECT_NAME} INTERFACE)
 target_include_directories(${PROJECT_NAME} INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  $<INSTALL_INTERFACE:include>
+  $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
 )
 
 if(CUDA_FOUND)
@@ -99,4 +99,5 @@ if(BUILD_TESTING)
   ament_add_gtest_test(test_autoware_cuda_utils)
 endif()
 
-ament_auto_package(CONFIG_EXTRAS ${${PROJECT_NAME}_GPU_CONFIG_EXTRAS} cmake/check_gpu_backend.cmake.in)
+ament_auto_package(USE_SCOPED_HEADER_INSTALL_DIR
+  CONFIG_EXTRAS ${${PROJECT_NAME}_GPU_CONFIG_EXTRAS} cmake/check_gpu_backend.cmake.in)
