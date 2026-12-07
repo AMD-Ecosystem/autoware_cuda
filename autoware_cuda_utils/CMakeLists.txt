@@ -17,7 +17,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/find_cccl.cmake)
 add_library(${PROJECT_NAME} INTERFACE)
 target_include_directories(${PROJECT_NAME} INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  $<INSTALL_INTERFACE:include>
+  $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
 )
 target_link_libraries(${PROJECT_NAME} INTERFACE CCCL::CCCL autoware_cuda_utils::cccl_system CUDA::cudart)
 
@@ -57,4 +57,4 @@ if(BUILD_TESTING)
   ament_add_gtest_test(test_autoware_cuda_utils)
 endif()
 
-ament_auto_package(CONFIG_EXTRAS cmake/find_cccl.cmake)
+ament_auto_package(USE_SCOPED_HEADER_INSTALL_DIR CONFIG_EXTRAS cmake/find_cccl.cmake)
