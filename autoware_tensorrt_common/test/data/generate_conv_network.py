@@ -20,9 +20,10 @@ nonzero_squeezed.onnx and nonzero_squeezed_1d.onnx ones MIGraphX gives a dynamic
 input is static: the backend refuses all of these. scalar_scale.onnx takes a scalar input.
 activations.onnx and scaled_sigmoid.onnx check that operations can be kept out of fp16,
 rows_scaled.onnx and rows.onnx take inputs with no rows, and custom_op_network.onnx calls an
-operator that a plugin library registers. many_outputs.onnx returns twelve outputs, which MIGraphX
-names differently from the eleventh on. Each reference file holds the float32 outputs for the input
-the test builds (see `inputValue` in the test), computed here with numpy.
+operator that a plugin library registers. transposed_conv.onnx returns an output that MIGraphX lays
+out row-major only when asked to, and many_outputs.onnx returns twelve, which MIGraphX names
+differently from the eleventh on. Each reference file holds the float32 outputs for the input the
+test builds (see `inputValue` in the test), computed here with numpy.
 
 Writes the files next to this script, so it can be run from anywhere.
 
@@ -431,6 +432,40 @@ graph = helper.make_graph(
 model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
 model.ir_version = 9
 save(model, "scalar_scale.onnx")
+
+# A 3x3 convolution of image [batch, 3, 8, 8] with 4 filters, transposed to y [batch, 8, 8, 4].
+# MIGraphX lays the convolution out channels-last and gives y the memory order of the transposed
+# convolution, which is not row-major.
+rng = np.random.default_rng(3)
+layout_weight = rng.uniform(-0.5, 0.5, (FILTERS, CHANNELS, 3, 3)).astype(np.float32)
+layout_bias = rng.uniform(-0.1, 0.1, (FILTERS,)).astype(np.float32)
+graph = helper.make_graph(
+    nodes=[
+        helper.make_node("Conv", ["image", "weight", "bias"], ["conv"], pads=[1, 1, 1, 1]),
+        helper.make_node("Transpose", ["conv"], ["y"], perm=[0, 2, 3, 1]),
+    ],
+    name="transposed_conv",
+    inputs=[
+        helper.make_tensor_value_info("image", TensorProto.FLOAT, [BATCH, CHANNELS, SIZE, SIZE])
+    ],
+    outputs=[helper.make_tensor_value_info("y", TensorProto.FLOAT, [BATCH, SIZE, SIZE, FILTERS])],
+    initializer=[
+        numpy_helper.from_array(layout_weight, "weight"),
+        numpy_helper.from_array(layout_bias, "bias"),
+    ],
+)
+model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+model.ir_version = 9
+save(model, "transposed_conv.onnx")
+image = test_input((REFERENCE_BATCH, CHANNELS, SIZE, SIZE))
+padded = np.pad(image, ((0, 0), (0, 0), (1, 1), (1, 1)))
+conv = np.zeros((REFERENCE_BATCH, FILTERS, SIZE, SIZE), np.float64)
+for y in range(3):
+    for x in range(3):
+        window = padded[:, :, y : y + SIZE, x : x + SIZE]
+        conv += np.einsum("nchw,fc->nfhw", window, layout_weight[:, :, y, x])
+conv += layout_bias[None, :, None, None]
+save_reference([conv.transpose(0, 2, 3, 1)], "transposed_conv_reference.bin")
 
 # Twelve outputs of x [3, 4], y0 to y11, where yk = x + k: MIGraphX names outputs from the eleventh
 # differently.

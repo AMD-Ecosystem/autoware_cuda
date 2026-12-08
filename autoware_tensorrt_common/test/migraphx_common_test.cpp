@@ -27,6 +27,7 @@
 #include <dlfcn.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
+#include <migraphx/version.h>
 
 #include <algorithm>
 #include <chrono>
@@ -1419,6 +1420,131 @@ TEST_F(MigraphxCommonTest, ScalarInputIsSetWithNoDimensions)
     for (std::size_t i = 0; i < y.size(); ++i) {
       EXPECT_FLOAT_EQ(y[i], inputValue(i) * 2.5F) << "rows " << rows << ", element " << i;
     }
+  }
+}
+
+TEST_F(MigraphxCommonTest, OutputsReachTheCallerRowMajor)
+{
+  // transposed_conv.onnx: y [batch, 8, 8, 4], the convolution of image [batch, 3, 8, 8] transposed.
+  // Unless asked for row-major outputs, MIGraphX 2.19 compiles y in the memory order of the
+  // convolution. The caller's buffer gets it row-major from the program setup() compiles, from
+  // those compiled for other batches, and from the cached program.
+  const auto reference = readFloats(kDataDir / "transposed_conv_reference.bin");
+  const auto sample = static_cast<std::size_t>(kSize * kSize * kFeatures);
+  ASSERT_EQ(reference.size(), kReferenceBatch * sample) << "missing transposed_conv_reference.bin";
+  const auto setup = [](TrtCommon & trt) {
+    return trt.setup(
+      std::make_unique<std::vector<ProfileDims>>(
+        std::vector<ProfileDims>{ProfileDims("image", kImageMin, imageDims(2), kImageMax)}),
+      nullptr);
+  };
+  std::filesystem::file_time_type built{};
+  for (const bool cached : {false, true}) {
+    auto trt = std::make_unique<TrtCommon>(TrtCommonConfig(
+      (kDataDir / "transposed_conv.onnx").string(), "fp32", enginePath("transposed_conv"),
+      1ULL << 26U));
+    ASSERT_TRUE(setup(*trt));
+    ASSERT_EQ(programFiles().size(), 1U);
+    if (cached) {
+      EXPECT_EQ(std::filesystem::last_write_time(programFiles().front()), built)
+        << "the cached program was rebuilt";
+    } else {
+      built = std::filesystem::last_write_time(programFiles().front());
+    }
+    for (const int64_t batch : std::vector<int64_t>{2, kReferenceBatch, 1}) {
+      std::vector<float> image(batch * kChannels * kSize * kSize);
+      for (std::size_t i = 0; i < image.size(); ++i) {
+        image[i] = inputValue(i);
+      }
+      DeviceBuffer image_d(image.size());
+      DeviceBuffer y_d(batch * sample);
+      image_d.upload(image);
+      y_d.upload(std::vector<float>(batch * sample, std::nanf("")));
+      EXPECT_TRUE(trt->setTensor("image", image_d.get(), imageDims(batch)));
+      EXPECT_TRUE(trt->setTensorAddress("y", y_d.get()));
+      ASSERT_TRUE(trt->enqueueV3(stream_)) << "batch " << batch;
+      ASSERT_EQ(hipStreamSynchronize(stream_), hipSuccess);
+      const auto y = y_d.download();
+      for (std::size_t i = 0; i < y.size(); ++i) {
+        ASSERT_NEAR(y[i], reference[i], 1e-5)
+          << (cached ? "cached program, " : "") << "batch " << batch << ", element " << i;
+      }
+    }
+  }
+}
+
+TEST_F(MigraphxCommonTest, CachedProgramWithAnOutputInAnotherOrderStillWritesItRowMajor)
+{
+  // A cached program that lays y of transposed_conv.onnx out in the memory order of the
+  // convolution, as one cached before the model was compiled for row-major outputs does: setup()
+  // loads it, and the run still writes y row-major to the caller's buffer.
+  const auto reference = readFloats(kDataDir / "transposed_conv_reference.bin");
+  const auto sample = static_cast<std::size_t>(kSize * kSize * kFeatures);
+  ASSERT_EQ(reference.size(), kReferenceBatch * sample) << "missing transposed_conv_reference.bin";
+  constexpr int64_t kBatch = 2;
+  const auto make = [&]() {
+    return std::make_unique<TrtCommon>(TrtCommonConfig(
+      (kDataDir / "transposed_conv.onnx").string(), "fp32", enginePath("transposed_conv"),
+      1ULL << 26U));
+  };
+  const auto setup = [](TrtCommon & trt) {
+    return trt.setup(
+      std::make_unique<std::vector<ProfileDims>>(
+        std::vector<ProfileDims>{ProfileDims("image", kImageMin, imageDims(kBatch), kImageMax)}),
+      nullptr);
+  };
+  const auto y_is_row_major = [](const migraphx::program & program) {
+    const auto shapes = program.get_parameter_shapes();
+    for (const char * name : shapes.names()) {
+      if (std::string(name).find("#output_") != std::string::npos) {
+        return shapes[name].standard();
+      }
+    }
+    return false;
+  };
+  {
+    auto trt = make();
+    ASSERT_TRUE(setup(*trt));
+  }
+  ASSERT_EQ(programFiles().size(), 1U);
+  const auto program_path = programFiles().front();
+#if MIGRAPHX_VERSION_MAJOR > 2 || (MIGRAPHX_VERSION_MAJOR == 2 && MIGRAPHX_VERSION_MINOR >= 19)
+  EXPECT_TRUE(y_is_row_major(migraphx::load(program_path.c_str())))
+    << "setup() compiled a program that does not write y row-major";
+#endif
+  {
+    migraphx::onnx_options options;
+    options.set_input_parameter_shape("image", {kBatch, kChannels, kSize, kSize});
+    auto program = migraphx::parse_onnx((kDataDir / "transposed_conv.onnx").c_str(), options);
+    migraphx::compile_options compile_options;
+    compile_options.set_offload_copy(false);
+    program.compile(migraphx::target("gpu"), compile_options);
+    if (y_is_row_major(program)) {
+      GTEST_SKIP() << "this MIGraphX compiles y row-major without being asked";
+    }
+    migraphx::save(program, program_path.c_str());
+  }
+  const auto replaced = std::filesystem::last_write_time(program_path);
+
+  auto trt = make();
+  ASSERT_TRUE(setup(*trt));
+  EXPECT_EQ(std::filesystem::last_write_time(program_path), replaced)
+    << "the cached program was rebuilt";
+  std::vector<float> image(kBatch * kChannels * kSize * kSize);
+  for (std::size_t i = 0; i < image.size(); ++i) {
+    image[i] = inputValue(i);
+  }
+  DeviceBuffer image_d(image.size());
+  DeviceBuffer y_d(kBatch * sample);
+  image_d.upload(image);
+  y_d.upload(std::vector<float>(kBatch * sample, std::nanf("")));
+  EXPECT_TRUE(trt->setTensor("image", image_d.get(), imageDims(kBatch)));
+  EXPECT_TRUE(trt->setTensorAddress("y", y_d.get()));
+  ASSERT_TRUE(trt->enqueueV3(stream_));
+  ASSERT_EQ(hipStreamSynchronize(stream_), hipSuccess);
+  const auto y = y_d.download();
+  for (std::size_t i = 0; i < y.size(); ++i) {
+    ASSERT_NEAR(y[i], reference[i], 1e-5) << "element " << i;
   }
 }
 

@@ -23,6 +23,8 @@
 // MIGraphX reads with a dynamic shape or with another rank, naming the output. The rank is also
 // checked against each compiled program, the only check when an input is dynamic, so an output
 // whose rank MIGraphX changes at some input shapes fails setup() or enqueueV3() at those shapes.
+// Outputs reach the caller row-major, as TensorRT writes them, also those that MIGraphX compiles in
+// another memory order.
 
 #include "autoware/tensorrt_common/logger.hpp"
 #include "autoware/tensorrt_common/tensorrt_common.hpp"
@@ -86,6 +88,25 @@ std::optional<std::size_t> outputIndex(const std::string & parameter)
     return std::nullopt;
   }
   return std::stoul(digits);
+}
+
+/// Whether `shape` lays its elements out row-major with no gaps, as TensorRT writes an output. The
+/// stride of a dimension of length 1 does not matter.
+bool isRowMajor(const migraphx::shape & shape)
+{
+  if (shape.elements() == 0) {
+    return true;
+  }
+  const auto lens = shape.lengths();
+  const auto strides = shape.strides();
+  std::size_t expected = 1;
+  for (std::size_t i = lens.size(); i-- > 0;) {
+    if (lens[i] != 1 && strides[i] != expected) {
+      return false;
+    }
+    expected *= lens[i];
+  }
+  return true;
 }
 
 std::optional<nvinfer1::DataType> toDataType(const int32_t onnx_elem_type)
@@ -464,8 +485,17 @@ struct CompiledProgram
     std::string name;
     int32_t index;
     migraphx::shape shape;
+    //!< For an output that the program does not lay out row-major: the device buffer the program
+    //!< writes it to, and the parameters of `row_major` that read it from there and write it,
+    //!< row-major, to the caller's buffer, with the shape of the second.
+    std::shared_ptr<void> staging;
+    std::string staging_parameter;
+    std::string row_major_parameter;
+    migraphx::shape row_major_shape;
   };
   std::vector<Binding> bindings;
+  //!< Copies the outputs that have a `staging` buffer to the caller's buffers.
+  std::optional<migraphx::program> row_major;
 };
 
 struct TrtCommon::MigraphxState
@@ -711,6 +741,12 @@ struct ProgramBuilder
     migraphx::compile_options compile_options;
     // Inputs and outputs live in the caller's device buffers.
     compile_options.set_offload_copy(false);
+#if MIGRAPHX_VERSION_MAJOR > 2 || (MIGRAPHX_VERSION_MAJOR == 2 && MIGRAPHX_VERSION_MINOR >= 16)
+    // Have the program write its outputs row-major, as TensorRT does. MIGraphX reads this option
+    // from 2.19 on and ignores it before; describeProgram() copies any output still laid out
+    // otherwise.
+    compile_options.set_advance_backend_option("standardize_outputs", true);
+#endif
     program.compile(gpu, compile_options);
     return program;
   }
@@ -808,6 +844,86 @@ bool matchesDims(const Lens & lens, const std::optional<std::vector<int64_t>> & 
   return true;
 }
 
+/**
+ * Have every output of `compiled` that the program does not lay out row-major reach the caller
+ * row-major, as TensorRT writes outputs. MIGraphX keeps the memory order an output has where the
+ * model computes it, so a Transpose at the end of the model can leave it in another order (when
+ * MIGraphX lays the convolutions out channels-last, for one). ProgramBuilder::compile() asks
+ * MIGraphX for row-major outputs, but a MIGraphX before 2.19 ignores that, and a program cached
+ * before it was asked keeps its layout. Such an output is written to a staging buffer, from which a
+ * second program, compiled here, copies all of them to the caller's buffers.
+ * @throw std::runtime_error If the copy cannot be set up.
+ */
+void addRowMajorCopies(CompiledProgram & compiled, const std::size_t num_inputs)
+{
+  migraphx::program copy;
+  auto main = copy.get_main_module();
+  std::vector<migraphx::instruction> results;
+  std::vector<CompiledProgram::Binding *> staged;
+  for (auto & binding : compiled.bindings) {
+    if (binding.index < static_cast<int32_t>(num_inputs) || isRowMajor(binding.shape)) {
+      continue;
+    }
+    binding.staging_parameter = "staged_" + std::to_string(staged.size());
+    results.push_back(main.add_instruction(
+      migraphx::operation("contiguous"),
+      main.add_parameter(binding.staging_parameter, binding.shape)));
+    staged.push_back(&binding);
+  }
+  if (staged.empty()) {
+    return;
+  }
+
+  std::vector<const_migraphx_instruction_t> handles;
+  for (const auto & result : results) {
+    handles.push_back(result.get_handle_ptr());
+  }
+  migraphx_instructions_t list = nullptr;
+  if (
+    migraphx_instructions_create(&list, handles.data(), handles.size()) !=
+    migraphx_status_success) {
+    throw std::runtime_error("Fail to set up the row-major copy of the outputs");
+  }
+  main.add_return(migraphx::instructions(list, migraphx::own{}));
+  migraphx::compile_options compile_options;
+  compile_options.set_offload_copy(false);
+  copy.compile(migraphx::target("gpu"), compile_options);
+
+  // The copy returns the outputs in the order they were added.
+  const auto shapes = copy.get_parameter_shapes();
+  for (const char * name : shapes.names()) {
+    const std::string parameter(name);
+    const auto output = outputIndex(parameter);
+    if (!output) {
+      continue;
+    }
+    const auto shape = shapes[name];
+    if (*output >= staged.size()) {
+      throw std::runtime_error("Row-major copy has an unexpected parameter: " + parameter);
+    }
+    auto & binding = *staged[*output];
+    if (
+      !isRowMajor(shape) || shape.lengths() != binding.shape.lengths() ||
+      shape.type() != binding.shape.type()) {
+      throw std::runtime_error(
+        "Row-major copy does not give output " + binding.name + " row-major");
+    }
+    binding.row_major_parameter = parameter;
+    binding.row_major_shape = shape;
+  }
+  for (auto * binding : staged) {
+    if (binding->row_major_parameter.empty()) {
+      throw std::runtime_error("Row-major copy does not return output " + binding->name);
+    }
+    void * buffer = nullptr;
+    if (hipMalloc(&buffer, binding->shape.bytes()) != hipSuccess) {
+      throw std::runtime_error("Fail to allocate the staging buffer of output " + binding->name);
+    }
+    binding->staging = std::shared_ptr<void>(buffer, [](void * p) { (void)hipFree(p); });
+  }
+  compiled.row_major = std::move(copy);
+}
+
 /// Map each parameter of a compiled program to the IO tensor it binds, checking inputs against
 /// the dimensions the model declares and outputs against those reported, `output_dims`. Outputs
 /// flagged in `empty_outputs` may have no parameter: MIGraphX leaves out an output with no
@@ -853,7 +969,7 @@ std::shared_ptr<CompiledProgram> describeProgram(
         TensorInfo::dimsRepr(toDims(*expected)) +
         (is_input ? " in the model" : " as reported for the model"));
     }
-    compiled->bindings.push_back({parameter, index, shape});
+    compiled->bindings.push_back({parameter, index, shape, nullptr, {}, {}, {}});
   }
   std::set<int32_t> outputs;
   for (const auto & binding : compiled->bindings) {
@@ -868,6 +984,7 @@ std::shared_ptr<CompiledProgram> describeProgram(
       throw std::runtime_error("Compiled program does not return every output of the model");
     }
   }
+  addRowMajorCopies(*compiled, num_inputs);
   compiled->program = std::move(program);
   return compiled;
 }
@@ -1294,6 +1411,7 @@ bool TrtCommon::enqueueV3(cudaStream_t stream)
   }
 
   migraphx::program_parameters parameters;
+  migraphx::program_parameters row_major_parameters;
   for (const auto & binding : compiled->bindings) {
     void * address = state.addresses[binding.index];
     // An empty tensor needs no memory.
@@ -1303,12 +1421,23 @@ bool TrtCommon::enqueueV3(cudaStream_t stream)
         state.tensor(binding.index).name.c_str());
       return false;
     }
-    parameters.add(binding.name.c_str(), migraphx::argument(binding.shape, address));
+    if (binding.staging) {
+      const migraphx::argument staging(binding.shape, binding.staging.get());
+      parameters.add(binding.name.c_str(), staging);
+      row_major_parameters.add(binding.staging_parameter.c_str(), staging);
+      row_major_parameters.add(
+        binding.row_major_parameter.c_str(), migraphx::argument(binding.row_major_shape, address));
+    } else {
+      parameters.add(binding.name.c_str(), migraphx::argument(binding.shape, address));
+    }
   }
 
   const auto run = [&]() -> bool {
     try {
       compiled->program.run_async(parameters, stream);
+      if (compiled->row_major) {
+        compiled->row_major->run_async(row_major_parameters, stream);
+      }
     } catch (const std::exception & e) {
       logger_->log(nvinfer1::ILogger::Severity::kERROR, "Inference failed: %s", e.what());
       return false;
