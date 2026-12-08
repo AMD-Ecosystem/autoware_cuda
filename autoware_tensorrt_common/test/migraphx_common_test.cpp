@@ -1587,6 +1587,48 @@ TEST_F(MigraphxCommonTest, MoreThanTenOutputsAreReturnedInOrder)
   }
 }
 
+TEST_F(MigraphxCommonTest, ConstantOutputsReachTheCallerBuffers)
+{
+  // constant_output.onnx: of x [3, 4], y = ReLU(x), c = a constant [2, 3] and z = x + 1. MIGraphX
+  // gives c no output parameter and returns it from the program's memory.
+  const auto reference = readFloats(kDataDir / "constant_output_reference.bin");
+  ASSERT_EQ(reference.size(), 12U + 6U + 12U) << "missing constant_output_reference.bin";
+  std::vector<float> x(12);
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    x[i] = inputValue(i);
+  }
+  for (const bool cached : {false, true}) {
+    auto trt = std::make_unique<TrtCommon>(TrtCommonConfig(
+      (kDataDir / "constant_output.onnx").string(), "fp32", enginePath("constant_output"),
+      1ULL << 26U));
+    ASSERT_TRUE(trt->setup(nullptr, nullptr)) << (cached ? "cached program" : "built program");
+    DeviceBuffer x_d(x.size());
+    DeviceBuffer y_d(12);
+    DeviceBuffer c_d(6);
+    DeviceBuffer z_d(12);
+    x_d.upload(x);
+    for (const auto * buffer : {&y_d, &z_d}) {
+      buffer->upload(std::vector<float>(12, std::nanf("")));
+    }
+    c_d.upload(std::vector<float>(6, std::nanf("")));
+    EXPECT_TRUE(trt->setTensorAddress("x", x_d.get()));
+    EXPECT_TRUE(trt->setTensorAddress("y", y_d.get()));
+    EXPECT_TRUE(trt->setTensorAddress("c", c_d.get()));
+    EXPECT_TRUE(trt->setTensorAddress("z", z_d.get()));
+    ASSERT_TRUE(trt->enqueueV3(stream_));
+    ASSERT_EQ(hipStreamSynchronize(stream_), hipSuccess);
+    std::vector<float> outputs;
+    for (const auto * buffer : {&y_d, &c_d, &z_d}) {
+      const auto values = buffer->download();
+      outputs.insert(outputs.end(), values.begin(), values.end());
+    }
+    for (std::size_t i = 0; i < outputs.size(); ++i) {
+      EXPECT_NEAR(outputs[i], reference[i], 1e-6)
+        << (cached ? "cached program, " : "") << "element " << i;
+    }
+  }
+}
+
 TEST_F(MigraphxCommonTest, MalformedModelIsRefused)
 {
   // A model field 2^64 - 11 bytes long, and a graph input whose name is 2^64 - 1 bytes long.

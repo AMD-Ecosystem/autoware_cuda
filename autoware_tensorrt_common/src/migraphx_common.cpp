@@ -496,6 +496,14 @@ struct CompiledProgram
   std::vector<Binding> bindings;
   //!< Copies the outputs that have a `staging` buffer to the caller's buffers.
   std::optional<migraphx::program> row_major;
+  //!< Outputs the program returns from memory of its own instead of a parameter, a constant for
+  //!< one: IO tensor index and shape. A run copies them to the caller's buffers.
+  struct HeldOutput
+  {
+    int32_t index;
+    migraphx::shape shape;
+  };
+  std::vector<HeldOutput> held_outputs;
 };
 
 struct TrtCommon::MigraphxState
@@ -927,7 +935,8 @@ void addRowMajorCopies(CompiledProgram & compiled, const std::size_t num_inputs)
 /// Map each parameter of a compiled program to the IO tensor it binds, checking inputs against
 /// the dimensions the model declares and outputs against those reported, `output_dims`. Outputs
 /// flagged in `empty_outputs` may have no parameter: MIGraphX leaves out an output with no
-/// elements.
+/// elements. So it does an output that it computes as a constant, which a run returns from the
+/// program's own memory.
 /// @throw std::runtime_error If the program does not fit the model's inputs and outputs.
 std::shared_ptr<CompiledProgram> describeProgram(
   migraphx::program program, const OnnxModelIO & model,
@@ -978,11 +987,25 @@ std::shared_ptr<CompiledProgram> describeProgram(
       throw std::runtime_error("Compiled program binds an output twice: " + binding.name);
     }
   }
+  const auto returned = program.get_output_shapes();
   for (std::size_t o = 0; o < model.outputs.size(); ++o) {
     const auto empty = o < empty_outputs.size() && empty_outputs[o];
-    if (!empty && outputs.count(static_cast<int32_t>(num_inputs + o)) == 0) {
+    const auto index = static_cast<int32_t>(num_inputs + o);
+    if (empty || outputs.count(index) > 0) {
+      continue;
+    }
+    // The program returns its outputs in model order.
+    if (returned.size() != model.outputs.size() || returned[o].dynamic()) {
       throw std::runtime_error("Compiled program does not return every output of the model");
     }
+    const auto shape = returned[o];
+    if (!matchesDims(shape.lengths(), output_dims.at(o)) || !isRowMajor(shape)) {
+      throw std::runtime_error(
+        "Compiled program returns output " + model.outputs[o].name + " with shape " +
+        lensRepr(shape.lengths()) + " from its own memory, which does not match its dimensions " +
+        TensorInfo::dimsRepr(toDims(output_dims.at(o))) + " row-major");
+    }
+    compiled->held_outputs.push_back({index, shape});
   }
   addRowMajorCopies(*compiled, num_inputs);
   compiled->program = std::move(program);
@@ -1432,11 +1455,33 @@ bool TrtCommon::enqueueV3(cudaStream_t stream)
     }
   }
 
+  for (const auto & held : compiled->held_outputs) {
+    if (state.addresses[held.index] == nullptr && held.shape.elements() > 0) {
+      logger_->log(
+        nvinfer1::ILogger::Severity::kERROR, "Tensor address is not set for tensor: %s",
+        state.tensor(held.index).name.c_str());
+      return false;
+    }
+  }
+
   const auto run = [&]() -> bool {
     try {
-      compiled->program.run_async(parameters, stream);
+      const auto results = compiled->program.run_async(parameters, stream);
       if (compiled->row_major) {
         compiled->row_major->run_async(row_major_parameters, stream);
+      }
+      for (const auto & held : compiled->held_outputs) {
+        const auto output = static_cast<std::size_t>(held.index - state.numInputs());
+        if (output >= results.size()) {
+          throw std::runtime_error("the program returned fewer outputs than the model has");
+        }
+        if (
+          held.shape.elements() > 0 &&
+          hipMemcpyAsync(
+            state.addresses[held.index], results[output].data(), held.shape.bytes(),
+            hipMemcpyDefault, stream) != hipSuccess) {
+          throw std::runtime_error("cannot copy output " + state.tensor(held.index).name);
+        }
       }
     } catch (const std::exception & e) {
       logger_->log(nvinfer1::ILogger::Severity::kERROR, "Inference failed: %s", e.what());

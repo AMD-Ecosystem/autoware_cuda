@@ -22,8 +22,9 @@ activations.onnx and scaled_sigmoid.onnx check that operations can be kept out o
 rows_scaled.onnx and rows.onnx take inputs with no rows, and custom_op_network.onnx calls an
 operator that a plugin library registers. transposed_conv.onnx returns an output that MIGraphX lays
 out row-major only when asked to, and many_outputs.onnx returns twelve, which MIGraphX names
-differently from the eleventh on. Each reference file holds the float32 outputs for the input the
-test builds (see `inputValue` in the test), computed here with numpy.
+differently from the eleventh on; constant_output.onnx returns a constant between two computed
+outputs. Each reference file holds the float32 outputs for the input the test builds (see
+`inputValue` in the test), computed here with numpy.
 
 Writes the files next to this script, so it can be run from anywhere.
 
@@ -487,6 +488,29 @@ model.ir_version = 9
 save(model, "many_outputs.onnx")
 x = test_input((3, 4))
 save_reference([x + np.float32(k) for k in range(MANY_OUTPUTS)], "many_outputs_reference.bin")
+
+# Of x [3, 4]: y = ReLU(x), c = a constant [2, 3] and z = x + 1, in that order. MIGraphX returns c
+# from memory of its own rather than an output buffer.
+constant = np.arange(6, dtype=np.float32).reshape(2, 3)
+graph = helper.make_graph(
+    nodes=[
+        helper.make_node("Relu", ["x"], ["y"]),
+        helper.make_node("Constant", [], ["c"], value=numpy_helper.from_array(constant, "value")),
+        helper.make_node("Add", ["x", "one"], ["z"]),
+    ],
+    name="constant_output",
+    inputs=[helper.make_tensor_value_info("x", TensorProto.FLOAT, [3, 4])],
+    outputs=[
+        helper.make_tensor_value_info("y", TensorProto.FLOAT, [3, 4]),
+        helper.make_tensor_value_info("c", TensorProto.FLOAT, [2, 3]),
+        helper.make_tensor_value_info("z", TensorProto.FLOAT, [3, 4]),
+    ],
+    initializer=[numpy_helper.from_array(np.array([1.0], np.float32), "one")],
+)
+model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+model.ir_version = 9
+save(model, "constant_output.onnx")
+save_reference([np.maximum(x, 0), constant, x + np.float32(1)], "constant_output_reference.bin")
 
 # y = AutowareTestFillSeven(x, buffer) + x = x + 7, where the test plugin library registers the
 # operator. As a MIGraphX custom operator that runs on the GPU must, it writes its result into
