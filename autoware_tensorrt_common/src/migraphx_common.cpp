@@ -38,6 +38,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -63,6 +64,29 @@ namespace
 using Lens = std::vector<std::size_t>;
 
 constexpr const char * kOutputParameterTag = "#output_";
+
+/**
+ * The output index that the name of a compiled program's parameter carries after "#output_", or
+ * nullopt if it carries none. MIGraphX names outputs "main:#output_0" to "main:#output_9", then
+ * "main:#output_:00010" and on: from the eleventh, a colon and the index padded to five digits.
+ */
+std::optional<std::size_t> outputIndex(const std::string & parameter)
+{
+  const auto tag = parameter.find(kOutputParameterTag);
+  if (tag == std::string::npos) {
+    return std::nullopt;
+  }
+  auto digits = parameter.substr(tag + std::strlen(kOutputParameterTag));
+  if (!digits.empty() && digits.front() == ':') {
+    digits.erase(0, 1);
+  }
+  if (
+    digits.empty() || digits.size() > 9 ||
+    !std::all_of(digits.begin(), digits.end(), [](unsigned char c) { return std::isdigit(c); })) {
+    return std::nullopt;
+  }
+  return std::stoul(digits);
+}
 
 std::optional<nvinfer1::DataType> toDataType(const int32_t onnx_elem_type)
 {
@@ -802,10 +826,9 @@ std::shared_ptr<CompiledProgram> describeProgram(
     const std::string parameter(name);
     const auto shape = parameter_shapes[name];
     int32_t index = -1;
-    if (const auto tag = parameter.find(kOutputParameterTag); tag != std::string::npos) {
-      const auto output = std::stoul(parameter.substr(tag + std::strlen(kOutputParameterTag)));
-      if (output < model.outputs.size()) {
-        index = static_cast<int32_t>(num_inputs + output);
+    if (parameter.find(kOutputParameterTag) != std::string::npos) {
+      if (const auto output = outputIndex(parameter); output && *output < model.outputs.size()) {
+        index = static_cast<int32_t>(num_inputs + *output);
       }
     } else {
       for (std::size_t i = 0; i < num_inputs; ++i) {

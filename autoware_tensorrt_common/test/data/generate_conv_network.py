@@ -20,8 +20,9 @@ nonzero_squeezed.onnx and nonzero_squeezed_1d.onnx ones MIGraphX gives a dynamic
 input is static: the backend refuses all of these. scalar_scale.onnx takes a scalar input.
 activations.onnx and scaled_sigmoid.onnx check that operations can be kept out of fp16,
 rows_scaled.onnx and rows.onnx take inputs with no rows, and custom_op_network.onnx calls an
-operator that a plugin library registers. Each reference file holds the float32 outputs for the
-input the test builds (see `inputValue` in the test), computed here with numpy.
+operator that a plugin library registers. many_outputs.onnx returns twelve outputs, which MIGraphX
+names differently from the eleventh on. Each reference file holds the float32 outputs for the input
+the test builds (see `inputValue` in the test), computed here with numpy.
 
 Writes the files next to this script, so it can be run from anywhere.
 
@@ -430,6 +431,27 @@ graph = helper.make_graph(
 model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
 model.ir_version = 9
 save(model, "scalar_scale.onnx")
+
+# Twelve outputs of x [3, 4], y0 to y11, where yk = x + k: MIGraphX names outputs from the eleventh
+# differently.
+MANY_OUTPUTS = 12
+graph = helper.make_graph(
+    nodes=[helper.make_node("Add", ["x", f"c{k}"], [f"y{k}"]) for k in range(MANY_OUTPUTS)],
+    name="many_outputs",
+    inputs=[helper.make_tensor_value_info("x", TensorProto.FLOAT, [3, 4])],
+    outputs=[
+        helper.make_tensor_value_info(f"y{k}", TensorProto.FLOAT, [3, 4])
+        for k in range(MANY_OUTPUTS)
+    ],
+    initializer=[
+        numpy_helper.from_array(np.array([k], np.float32), f"c{k}") for k in range(MANY_OUTPUTS)
+    ],
+)
+model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+model.ir_version = 9
+save(model, "many_outputs.onnx")
+x = test_input((3, 4))
+save_reference([x + np.float32(k) for k in range(MANY_OUTPUTS)], "many_outputs_reference.bin")
 
 # y = AutowareTestFillSeven(x, buffer) + x = x + 7, where the test plugin library registers the
 # operator. As a MIGraphX custom operator that runs on the GPU must, it writes its result into
