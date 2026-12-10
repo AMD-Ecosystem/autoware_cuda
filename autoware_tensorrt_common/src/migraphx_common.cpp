@@ -572,9 +572,9 @@ TrtCommon::TrtCommon(
 {
   logger_ = std::make_shared<Logger>();
 
-  // Set HIP device flags
-  // note: Device flags are process-wide
-  (void)hipSetDeviceFlags(hipDeviceScheduleBlockingSync);
+  // Unlike the TensorRT backend, leave the device flags alone: the caller's streams usually exist
+  // by now, and changing the scheduling mode under them makes HIP lose their completion callbacks,
+  // so later waits never return.
 
   // A plugin library registers its MIGraphX custom operators when it is loaded.
   for (const auto & plugin_path : plugin_paths) {

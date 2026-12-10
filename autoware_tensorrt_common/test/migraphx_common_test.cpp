@@ -28,6 +28,7 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
 #include <migraphx/version.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -1627,6 +1628,43 @@ TEST_F(MigraphxCommonTest, ConstantOutputsReachTheCallerBuffers)
         << (cached ? "cached program, " : "") << "element " << i;
     }
   }
+}
+
+TEST_F(MigraphxCommonTest, WaitsReturnWhenConstructedAfterTheCallerStreamHasWork)
+{
+  // As in the nodes that use this package: the caller's stream has work queued before TrtCommon is
+  // constructed, and after a run, work on the legacy default stream waits for that stream and is
+  // followed by a hipFree, as when thrust frees its temporary storage. Changing the device's
+  // scheduling mode in the constructor made HIP lose the completion of that wait, and the hipFree
+  // never returned, so the sequence runs in a process of its own under a time limit.
+  const auto sequence = [this]() {
+    constexpr std::size_t kCount = std::size_t{1} << 28U;
+    constexpr std::size_t kScratchBytes = std::size_t{1} << 20U;
+    DeviceBuffer busy(kCount);
+    if (hipMemsetAsync(busy.get(), 0, kCount * sizeof(float), stream_) != hipSuccess) {
+      return false;
+    }
+    auto trt = makeConv("fp32", "after_stream");
+    bool finished = setupConv(*trt) && runConv(*trt, 8) < 1e-5F;
+    for (int i = 0; finished && i < 3; ++i) {
+      void * scratch = nullptr;
+      finished = hipMemsetAsync(busy.get(), i, kCount * sizeof(float), stream_) == hipSuccess &&
+                 hipMalloc(&scratch, kScratchBytes) == hipSuccess &&
+                 hipMemsetAsync(scratch, 0, kScratchBytes, nullptr) == hipSuccess &&
+                 hipFree(scratch) == hipSuccess;
+    }
+    return finished && hipDeviceSynchronize() == hipSuccess;
+  };
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(
+    {
+      alarm(60);  // SIGALRM ends a process that hangs
+      const bool finished = sequence();
+      std::error_code ignored;
+      std::filesystem::remove_all(work_dir_, ignored);
+      std::_Exit(finished ? 0 : 1);
+    },
+    ::testing::ExitedWithCode(0), "");
 }
 
 TEST_F(MigraphxCommonTest, MalformedModelIsRefused)
