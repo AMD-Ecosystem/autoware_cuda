@@ -23,7 +23,8 @@ rows_scaled.onnx and rows.onnx take inputs with no rows, and custom_op_network.o
 operator that a plugin library registers. transposed_conv.onnx returns an output that MIGraphX lays
 out row-major only when asked to, and many_outputs.onnx returns twelve, which MIGraphX names
 differently from the eleventh on; constant_output.onnx returns a constant between two computed
-outputs. Each reference file holds the float32 outputs for the input the test builds (see
+outputs. double_output.onnx returns a computed DOUBLE output and a DOUBLE constant, and
+double_input.onnx takes a DOUBLE input, which the caller has as float. Each reference file holds the float32 outputs for the input the test builds (see
 `inputValue` in the test), computed here with numpy.
 
 Writes the files next to this script, so it can be run from anywhere.
@@ -511,6 +512,61 @@ model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
 model.ir_version = 9
 save(model, "constant_output.onnx")
 save_reference([np.maximum(x, 0), constant, x + np.float32(1)], "constant_output_reference.bin")
+
+# Of x [3, 4]: y = x * 3 as a DOUBLE, c = a DOUBLE constant [2, 3] and z = x + 1, in that order.
+double_constant = np.arange(6, dtype=np.float64).reshape(2, 3) / 8 - 0.25
+graph = helper.make_graph(
+    nodes=[
+        helper.make_node("Cast", ["x"], ["x_double"], to=TensorProto.DOUBLE),
+        helper.make_node("Mul", ["x_double", "three"], ["y"]),
+        helper.make_node(
+            "Constant", [], ["c"], value=numpy_helper.from_array(double_constant, "value")
+        ),
+        helper.make_node("Add", ["x", "one"], ["z"]),
+    ],
+    name="double_output",
+    inputs=[helper.make_tensor_value_info("x", TensorProto.FLOAT, [3, 4])],
+    outputs=[
+        helper.make_tensor_value_info("y", TensorProto.DOUBLE, [3, 4]),
+        helper.make_tensor_value_info("c", TensorProto.DOUBLE, [2, 3]),
+        helper.make_tensor_value_info("z", TensorProto.FLOAT, [3, 4]),
+    ],
+    initializer=[
+        numpy_helper.from_array(np.array([3.0], np.float64), "three"),
+        numpy_helper.from_array(np.array([1.0], np.float32), "one"),
+    ],
+)
+model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+model.ir_version = 9
+save(model, "double_output.onnx")
+save_reference(
+    [x.astype(np.float64) * 3, double_constant, x + np.float32(1)], "double_output_reference.bin"
+)
+
+# Of t, a DOUBLE [2, 3], and x [2, 3]: y = t as a FLOAT + x, and u = t * 2 as a DOUBLE.
+graph = helper.make_graph(
+    nodes=[
+        helper.make_node("Cast", ["t"], ["t_float"], to=TensorProto.FLOAT),
+        helper.make_node("Add", ["t_float", "x"], ["y"]),
+        helper.make_node("Mul", ["t", "two"], ["u"]),
+    ],
+    name="double_input",
+    inputs=[
+        helper.make_tensor_value_info("t", TensorProto.DOUBLE, [2, 3]),
+        helper.make_tensor_value_info("x", TensorProto.FLOAT, [2, 3]),
+    ],
+    outputs=[
+        helper.make_tensor_value_info("y", TensorProto.FLOAT, [2, 3]),
+        helper.make_tensor_value_info("u", TensorProto.DOUBLE, [2, 3]),
+    ],
+    initializer=[numpy_helper.from_array(np.array([2.0], np.float64), "two")],
+)
+model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+model.ir_version = 9
+save(model, "double_input.onnx")
+t = test_input((2, 3))
+x_six = test_input((12,))[6:].reshape(2, 3)
+save_reference([t + x_six, t.astype(np.float64) * 2], "double_input_reference.bin")
 
 # y = AutowareTestFillSeven(x, buffer) + x = x + 7, where the test plugin library registers the
 # operator. As a MIGraphX custom operator that runs on the GPU must, it writes its result into

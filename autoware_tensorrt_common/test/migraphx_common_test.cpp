@@ -1630,6 +1630,95 @@ TEST_F(MigraphxCommonTest, ConstantOutputsReachTheCallerBuffers)
   }
 }
 
+TEST_F(MigraphxCommonTest, DoubleOutputsReachTheCallerAsFloat)
+{
+  // double_output.onnx: of x [3, 4], y = x * 3 and c = a constant [2, 3], both DOUBLE, and
+  // z = x + 1. TensorRT gives a double output as float, and so does the MIGraphX backend.
+  const auto reference = readFloats(kDataDir / "double_output_reference.bin");
+  ASSERT_EQ(reference.size(), 12U + 6U + 12U) << "missing double_output_reference.bin";
+  std::vector<float> x(12);
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    x[i] = inputValue(i);
+  }
+  for (const auto & [precision, tolerance] : {std::pair{"fp32", 1e-6}, std::pair{"fp16", 2e-3}}) {
+    for (const bool cached : {false, true}) {
+      const auto run = std::string(precision) + (cached ? ", cached program" : "");
+      auto trt = std::make_unique<TrtCommon>(TrtCommonConfig(
+        (kDataDir / "double_output.onnx").string(), precision,
+        enginePath(std::string("double_output_") + precision), 1ULL << 26U));
+      ASSERT_TRUE(trt->setup(nullptr, nullptr)) << run;
+      for (const char * name : {"x", "y", "c", "z"}) {
+        EXPECT_EQ(trt->getTensorDataType(name), nvinfer1::DataType::kFLOAT) << run << ", " << name;
+      }
+      DeviceBuffer x_d(x.size());
+      DeviceBuffer y_d(12);
+      DeviceBuffer c_d(6);
+      DeviceBuffer z_d(12);
+      x_d.upload(x);
+      for (const auto * buffer : {&y_d, &z_d}) {
+        buffer->upload(std::vector<float>(12, std::nanf("")));
+      }
+      c_d.upload(std::vector<float>(6, std::nanf("")));
+      EXPECT_TRUE(trt->setTensorAddress("x", x_d.get()));
+      EXPECT_TRUE(trt->setTensorAddress("y", y_d.get()));
+      EXPECT_TRUE(trt->setTensorAddress("c", c_d.get()));
+      EXPECT_TRUE(trt->setTensorAddress("z", z_d.get()));
+      ASSERT_TRUE(trt->enqueueV3(stream_)) << run;
+      ASSERT_EQ(hipStreamSynchronize(stream_), hipSuccess);
+      std::vector<float> outputs;
+      for (const auto * buffer : {&y_d, &c_d, &z_d}) {
+        const auto values = buffer->download();
+        outputs.insert(outputs.end(), values.begin(), values.end());
+      }
+      for (std::size_t i = 0; i < outputs.size(); ++i) {
+        EXPECT_NEAR(outputs[i], reference[i], tolerance) << run << ", element " << i;
+      }
+    }
+  }
+}
+
+TEST_F(MigraphxCommonTest, DoubleInputsAreTakenFromTheCallerAsFloat)
+{
+  // double_input.onnx: of t, a DOUBLE [2, 3], and x [2, 3], y = t + x and u = t * 2, a DOUBLE.
+  const auto reference = readFloats(kDataDir / "double_input_reference.bin");
+  ASSERT_EQ(reference.size(), 6U + 6U) << "missing double_input_reference.bin";
+  std::vector<float> t(6);
+  std::vector<float> x(6);
+  for (std::size_t i = 0; i < t.size(); ++i) {
+    t[i] = inputValue(i);
+    x[i] = inputValue(i + 6);
+  }
+  for (const bool cached : {false, true}) {
+    auto trt = std::make_unique<TrtCommon>(TrtCommonConfig(
+      (kDataDir / "double_input.onnx").string(), "fp32", enginePath("double_input"), 1ULL << 26U));
+    ASSERT_TRUE(trt->setup(nullptr, nullptr)) << (cached ? "cached program" : "built program");
+    for (const char * name : {"t", "x", "y", "u"}) {
+      EXPECT_EQ(trt->getTensorDataType(name), nvinfer1::DataType::kFLOAT) << name;
+    }
+    DeviceBuffer t_d(t.size());
+    DeviceBuffer x_d(x.size());
+    DeviceBuffer y_d(6);
+    DeviceBuffer u_d(6);
+    t_d.upload(t);
+    x_d.upload(x);
+    y_d.upload(std::vector<float>(6, std::nanf("")));
+    u_d.upload(std::vector<float>(6, std::nanf("")));
+    EXPECT_TRUE(trt->setTensorAddress("t", t_d.get()));
+    EXPECT_TRUE(trt->setTensorAddress("x", x_d.get()));
+    EXPECT_TRUE(trt->setTensorAddress("y", y_d.get()));
+    EXPECT_TRUE(trt->setTensorAddress("u", u_d.get()));
+    ASSERT_TRUE(trt->enqueueV3(stream_));
+    ASSERT_EQ(hipStreamSynchronize(stream_), hipSuccess);
+    std::vector<float> outputs = y_d.download();
+    const auto u = u_d.download();
+    outputs.insert(outputs.end(), u.begin(), u.end());
+    for (std::size_t i = 0; i < outputs.size(); ++i) {
+      EXPECT_NEAR(outputs[i], reference[i], 1e-6)
+        << (cached ? "cached program, " : "") << "element " << i;
+    }
+  }
+}
+
 TEST_F(MigraphxCommonTest, WaitsReturnWhenConstructedAfterTheCallerStreamHasWork)
 {
   // As in the nodes that use this package: the caller's stream has work queued before TrtCommon is
