@@ -1748,7 +1748,7 @@ TEST_F(MigraphxCommonTest, WaitsReturnWhenConstructedAfterTheCallerStreamHasWork
     }
     return finished && hipDeviceSynchronize() == hipSuccess;
   };
-  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
   EXPECT_EXIT(
     {
       alarm(60);  // SIGALRM ends a process that hangs
