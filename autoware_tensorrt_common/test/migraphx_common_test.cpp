@@ -1679,7 +1679,8 @@ TEST_F(MigraphxCommonTest, DoubleOutputsReachTheCallerAsFloat)
 
 TEST_F(MigraphxCommonTest, DoubleInputsAreTakenFromTheCallerAsFloat)
 {
-  // double_input.onnx: of t, a DOUBLE [2, 3], and x [2, 3], y = t + x and u = t * 2, a DOUBLE.
+  // double_input.onnx: of t, a DOUBLE [2, 3], x [2, 3] and s, a DOUBLE scalar, y = t + x and
+  // u = t * s, a DOUBLE. MIGraphX gives the scalar a stride of 0.
   const auto reference = readFloats(kDataDir / "double_input_reference.bin");
   ASSERT_EQ(reference.size(), 6U + 6U) << "missing double_input_reference.bin";
   std::vector<float> t(6);
@@ -1692,19 +1693,22 @@ TEST_F(MigraphxCommonTest, DoubleInputsAreTakenFromTheCallerAsFloat)
     auto trt = std::make_unique<TrtCommon>(TrtCommonConfig(
       (kDataDir / "double_input.onnx").string(), "fp32", enginePath("double_input"), 1ULL << 26U));
     ASSERT_TRUE(trt->setup(nullptr, nullptr)) << (cached ? "cached program" : "built program");
-    for (const char * name : {"t", "x", "y", "u"}) {
+    for (const char * name : {"t", "x", "s", "y", "u"}) {
       EXPECT_EQ(trt->getTensorDataType(name), nvinfer1::DataType::kFLOAT) << name;
     }
     DeviceBuffer t_d(t.size());
     DeviceBuffer x_d(x.size());
+    DeviceBuffer s_d(1);
     DeviceBuffer y_d(6);
     DeviceBuffer u_d(6);
     t_d.upload(t);
     x_d.upload(x);
+    s_d.upload({2.5F});
     y_d.upload(std::vector<float>(6, std::nanf("")));
     u_d.upload(std::vector<float>(6, std::nanf("")));
     EXPECT_TRUE(trt->setTensorAddress("t", t_d.get()));
     EXPECT_TRUE(trt->setTensorAddress("x", x_d.get()));
+    EXPECT_TRUE(trt->setTensorAddress("s", s_d.get()));
     EXPECT_TRUE(trt->setTensorAddress("y", y_d.get()));
     EXPECT_TRUE(trt->setTensorAddress("u", u_d.get()));
     ASSERT_TRUE(trt->enqueueV3(stream_));

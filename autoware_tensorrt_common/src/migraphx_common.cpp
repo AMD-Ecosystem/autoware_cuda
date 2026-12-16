@@ -498,9 +498,12 @@ struct CompiledProgram
     //!< For a tensor that the caller does not have as the program does (a double, which the caller
     //!< has as float, or an output that the program does not lay out row-major): the device buffer
     //!< the program uses instead of the caller's, and the parameters of `input_copy` or
-    //!< `output_copy` that take that buffer and the caller's, with the shape of the second.
+    //!< `output_copy` that take that buffer and the caller's, with the shape of each. The copy of
+    //!< an input may see the buffer in another shape than the program: a scalar input is one
+    //!< element with stride 0 to the program, and row-major to the copy.
     std::shared_ptr<void> staging;
     std::string staging_parameter;
+    migraphx::shape staging_shape;
     std::string caller_parameter;
     migraphx::shape caller_shape;
   };
@@ -997,6 +1000,7 @@ void addCopies(CompiledProgram & compiled, const std::size_t num_inputs)
       inputs[i]->caller_parameter = copies[i].from_parameter;
       inputs[i]->caller_shape = input_copies[i].first;
       inputs[i]->staging_parameter = copies[i].to_parameter;
+      inputs[i]->staging_shape = copies[i].to_shape;
     }
     compiled.input_copy = std::move(program);
   }
@@ -1004,6 +1008,7 @@ void addCopies(CompiledProgram & compiled, const std::size_t num_inputs)
     auto [program, copies] = compileCopies(output_copies);
     for (std::size_t i = 0; i < outputs.size(); ++i) {
       outputs[i]->staging_parameter = copies[i].from_parameter;
+      outputs[i]->staging_shape = outputs[i]->shape;
       outputs[i]->caller_parameter = copies[i].to_parameter;
       outputs[i]->caller_shape = copies[i].to_shape;
     }
@@ -1018,7 +1023,8 @@ void addCopies(CompiledProgram & compiled, const std::size_t num_inputs)
   for (const auto & staged : {inputs, outputs}) {
     for (auto * binding : staged) {
       void * buffer = nullptr;
-      if (hipMalloc(&buffer, binding->shape.bytes()) != hipSuccess) {
+      const auto bytes = std::max(binding->shape.bytes(), binding->staging_shape.bytes());
+      if (hipMalloc(&buffer, bytes) != hipSuccess) {
         throw std::runtime_error("Fail to allocate the staging buffer of tensor " + binding->name);
       }
       binding->staging = std::shared_ptr<void>(buffer, [](void * p) { (void)hipFree(p); });
@@ -1072,7 +1078,7 @@ std::shared_ptr<CompiledProgram> describeProgram(
         TensorInfo::dimsRepr(toDims(*expected)) +
         (is_input ? " in the model" : " as reported for the model"));
     }
-    compiled->bindings.push_back({parameter, index, shape, nullptr, {}, {}, {}});
+    compiled->bindings.push_back({parameter, index, shape, nullptr, {}, {}, {}, {}});
   }
   std::set<int32_t> outputs;
   for (const auto & binding : compiled->bindings) {
@@ -1540,11 +1546,13 @@ bool TrtCommon::enqueueV3(cudaStream_t stream)
       return false;
     }
     if (binding.staging) {
-      const migraphx::argument staging(binding.shape, binding.staging.get());
-      parameters.add(binding.name.c_str(), staging);
+      parameters.add(
+        binding.name.c_str(), migraphx::argument(binding.shape, binding.staging.get()));
       auto & copy_parameters =
         binding.index < state.numInputs() ? input_copy_parameters : output_copy_parameters;
-      copy_parameters.add(binding.staging_parameter.c_str(), staging);
+      copy_parameters.add(
+        binding.staging_parameter.c_str(),
+        migraphx::argument(binding.staging_shape, binding.staging.get()));
       copy_parameters.add(
         binding.caller_parameter.c_str(), migraphx::argument(binding.caller_shape, address));
     } else {

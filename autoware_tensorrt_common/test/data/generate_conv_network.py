@@ -24,8 +24,9 @@ operator that a plugin library registers. transposed_conv.onnx returns an output
 out row-major only when asked to, and many_outputs.onnx returns twelve, which MIGraphX names
 differently from the eleventh on; constant_output.onnx returns a constant between two computed
 outputs. double_output.onnx returns a computed DOUBLE output and a DOUBLE constant, and
-double_input.onnx takes a DOUBLE input, which the caller has as float. Each reference file holds the float32 outputs for the input the test builds (see
-`inputValue` in the test), computed here with numpy.
+double_input.onnx takes a DOUBLE input and a DOUBLE scalar, which the caller has as float. Each
+reference file holds the float32 outputs for the input the test builds (see `inputValue` in the
+test), computed here with numpy.
 
 Writes the files next to this script, so it can be run from anywhere.
 
@@ -543,30 +544,31 @@ save_reference(
     [x.astype(np.float64) * 3, double_constant, x + np.float32(1)], "double_output_reference.bin"
 )
 
-# Of t, a DOUBLE [2, 3], and x [2, 3]: y = t as a FLOAT + x, and u = t * 2 as a DOUBLE.
+# Of t, a DOUBLE [2, 3], x [2, 3] and s, a DOUBLE scalar: y = t as a FLOAT + x, and u = t * s as a
+# DOUBLE.
 graph = helper.make_graph(
     nodes=[
         helper.make_node("Cast", ["t"], ["t_float"], to=TensorProto.FLOAT),
         helper.make_node("Add", ["t_float", "x"], ["y"]),
-        helper.make_node("Mul", ["t", "two"], ["u"]),
+        helper.make_node("Mul", ["t", "s"], ["u"]),
     ],
     name="double_input",
     inputs=[
         helper.make_tensor_value_info("t", TensorProto.DOUBLE, [2, 3]),
         helper.make_tensor_value_info("x", TensorProto.FLOAT, [2, 3]),
+        helper.make_tensor_value_info("s", TensorProto.DOUBLE, []),
     ],
     outputs=[
         helper.make_tensor_value_info("y", TensorProto.FLOAT, [2, 3]),
         helper.make_tensor_value_info("u", TensorProto.DOUBLE, [2, 3]),
     ],
-    initializer=[numpy_helper.from_array(np.array([2.0], np.float64), "two")],
 )
 model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
 model.ir_version = 9
 save(model, "double_input.onnx")
 t = test_input((2, 3))
 x_six = test_input((12,))[6:].reshape(2, 3)
-save_reference([t + x_six, t.astype(np.float64) * 2], "double_input_reference.bin")
+save_reference([t + x_six, t.astype(np.float64) * 2.5], "double_input_reference.bin")
 
 # y = AutowareTestFillSeven(x, buffer) + x = x + 7, where the test plugin library registers the
 # operator. As a MIGraphX custom operator that runs on the GPU must, it writes its result into
