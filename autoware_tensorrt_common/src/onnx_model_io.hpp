@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -38,7 +39,8 @@ struct OnnxTensor
 };
 
 /**
- * @brief The inputs and outputs of an ONNX model's main graph, in the order the model lists them.
+ * @brief The inputs and outputs of an ONNX model's main graph, in the order the model lists them,
+ * and the operator types of its nodes.
  *
  * Graph inputs that are initializers (weights) are not inputs here.
  */
@@ -46,13 +48,15 @@ struct OnnxModelIO
 {
   std::vector<OnnxTensor> inputs;
   std::vector<OnnxTensor> outputs;
+  //!< `op_type` of each node of the main graph (not of subgraphs).
+  std::set<std::string> op_types;
 };
 
 /**
  * @brief Read the graph inputs and outputs of an ONNX model file.
  *
- * Only the graph's input, output and initializer names are decoded; weights and nodes are
- * skipped without being read into memory.
+ * Only the graph's input, output and initializer names and its nodes' operator types are
+ * decoded; weights and the rest of the nodes are skipped without being read into memory.
  *
  * @param[in] path ONNX model path.
  * @return The model IO, or nullopt if the file cannot be read or is not an ONNX model.

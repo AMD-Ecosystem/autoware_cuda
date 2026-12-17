@@ -18,7 +18,8 @@ shapeless_output.onnx, squeezed.onnx and unsqueezed_scalar.onnx return an output
 shape, unsqueezed_scalar_declared.onnx one whose rank MIGraphX does not keep, and nonzero.onnx,
 nonzero_squeezed.onnx and nonzero_squeezed_1d.onnx ones MIGraphX gives a dynamic shape though the
 input is static: the backend refuses all of these. scalar_scale.onnx takes a scalar input.
-activations.onnx and scaled_sigmoid.onnx check that operations can be kept out of fp16,
+activations.onnx and scaled_sigmoid.onnx check that operations can be kept out of fp16, and
+layer_norm.onnx and decomposed_layer_norm.onnx that fp16 keeps normalization statistics in fp32;
 rows_scaled.onnx and rows.onnx take inputs with no rows, and custom_op_network.onnx calls an
 operator that a plugin library registers. transposed_conv.onnx returns an output that MIGraphX lays
 out row-major only when asked to, and many_outputs.onnx returns twelve, which MIGraphX names
@@ -219,6 +220,54 @@ model.ir_version = 9
 save(model, "scaled_sigmoid.onnx")
 quotient = test_input((ACTIVATION_ROWS, SCALED_COLUMNS)).astype(np.float64) / np.float32(0.3)
 save_reference([1.0 / (1.0 + np.exp(-quotient))], "scaled_sigmoid_reference.bin")
+
+# Layer normalization of activations in the hundreds, whose variance overflows in fp16: an ONNX
+# LayerNormalization, and the same computed from ReduceMean, Sub, Pow, ReduceMean, Sqrt and Div.
+NORMALIZED_COLUMNS = 64
+NORMALIZED_SCALE = 1000.0
+normalized_info = helper.make_tensor_value_info(
+    "x", TensorProto.FLOAT, [ACTIVATION_ROWS, NORMALIZED_COLUMNS]
+)
+normalized_output = helper.make_tensor_value_info(
+    "y", TensorProto.FLOAT, [ACTIVATION_ROWS, NORMALIZED_COLUMNS]
+)
+layer_norm = helper.make_graph(
+    nodes=[helper.make_node("LayerNormalization", ["x", "scale", "bias"], ["y"], axis=-1)],
+    name="layer_norm",
+    inputs=[normalized_info],
+    outputs=[normalized_output],
+    initializer=[
+        numpy_helper.from_array(np.ones((NORMALIZED_COLUMNS,), np.float32), "scale"),
+        numpy_helper.from_array(np.zeros((NORMALIZED_COLUMNS,), np.float32), "bias"),
+    ],
+)
+model = helper.make_model(layer_norm, opset_imports=[helper.make_opsetid("", 17)])
+model.ir_version = 9
+save(model, "layer_norm.onnx")
+decomposed = helper.make_graph(
+    nodes=[
+        helper.make_node("ReduceMean", ["x"], ["mean"], axes=[-1]),
+        helper.make_node("Sub", ["x", "mean"], ["deviation"]),
+        helper.make_node("Pow", ["deviation", "two"], ["square"]),
+        helper.make_node("ReduceMean", ["square"], ["variance"], axes=[-1]),
+        helper.make_node("Sqrt", ["variance"], ["deviation_scale"]),
+        helper.make_node("Div", ["deviation", "deviation_scale"], ["y"]),
+    ],
+    name="decomposed_layer_norm",
+    inputs=[normalized_info],
+    outputs=[normalized_output],
+    initializer=[numpy_helper.from_array(np.array(2.0, np.float32), "two")],
+)
+model = helper.make_model(decomposed, opset_imports=[helper.make_opsetid("", 13)])
+model.ir_version = 9
+save(model, "decomposed_layer_norm.onnx")
+normalized_input = NORMALIZED_SCALE * test_input((ACTIVATION_ROWS, NORMALIZED_COLUMNS)).astype(
+    np.float64
+)
+deviation = normalized_input - normalized_input.mean(axis=1, keepdims=True)
+variance = (deviation**2).mean(axis=1, keepdims=True)
+save_reference([deviation / np.sqrt(variance + 1e-5)], "layer_norm_reference.bin")
+save_reference([deviation / np.sqrt(variance)], "decomposed_layer_norm_reference.bin")
 
 # Max pooling of x [1, 2, height, 8] over 2x2 windows with stride 2, and over 1x1 windows with a
 # stride of 300 rows: the output heights are floor divisions of the dynamic height.

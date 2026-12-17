@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// cspell: ignore migraphx, unsqueezed
+// cspell: ignore migraphx, sqdiff, unsqueezed
 
 // Behavior of the MIGraphX backend that the shared IO tests do not reach: inference results,
 // IO order, dynamic shapes, precisions, the compiled program cache, and plugin libraries.
@@ -295,6 +295,50 @@ protected:
       }
     }
     return {};
+  }
+
+  /// The lines of the key a cached program was saved with, up to its profiles.
+  static std::vector<std::string> programKey(const std::filesystem::path & program)
+  {
+    std::ifstream key_file(program.string() + ".key");
+    std::vector<std::string> key;
+    for (std::string line; std::getline(key_file, line) && line.rfind("profile ", 0) != 0;) {
+      key.push_back(line);
+    }
+    return key;
+  }
+
+  /// Run a layer normalization model of x [4, 64] in fp16 on the test input times 1000, with
+  /// `excluded` as `fp16_excluded_ops`, and return the largest error against `reference`.
+  float normalizationError(
+    const std::string & model, const std::string & reference_file, const std::string & engine_path,
+    const std::vector<std::string> & excluded)
+  {
+    constexpr std::size_t kCount = 4 * 64;
+    const auto reference = readFloats(kDataDir / reference_file);
+    EXPECT_EQ(reference.size(), kCount);
+    std::vector<float> x(kCount);
+    for (std::size_t i = 0; i < x.size(); ++i) {
+      x[i] = 1000.0F * inputValue(i);
+    }
+    TrtCommonConfig config((kDataDir / model).string(), "fp16", engine_path, 1ULL << 26U);
+    config.fp16_excluded_ops = excluded;
+    TrtCommon trt(config);
+    EXPECT_TRUE(trt.setup());
+    DeviceBuffer x_d(x.size());
+    DeviceBuffer y_d(x.size());
+    x_d.upload(x);
+    EXPECT_TRUE(trt.setTensorAddress("x", x_d.get()));
+    EXPECT_TRUE(trt.setTensorAddress("y", y_d.get()));
+    EXPECT_TRUE(trt.enqueueV3(stream_));
+    EXPECT_EQ(hipStreamSynchronize(stream_), hipSuccess);
+    const auto y = y_d.download();
+    float error = 0.0F;
+    for (std::size_t i = 0; i < y.size() && i < reference.size(); ++i) {
+      const auto e = std::fabs(y[i] - reference[i]);
+      error = std::isnan(e) ? std::numeric_limits<float>::infinity() : std::max(error, e);
+    }
+    return error;
   }
 
   [[nodiscard]] std::vector<std::filesystem::path> programFiles() const
@@ -835,6 +879,78 @@ TEST_F(MigraphxCommonTest, Fp16ExclusionsApplyToTheOptimizedProgram)
   EXPECT_GT(quantized, 10.0F * kept) << "the multiplication was not converted to fp16";
   EXPECT_LT(quantized, 1e-2F);
   EXPECT_LT(kept, 1e-5F);
+}
+
+TEST_F(MigraphxCommonTest, Fp16KeepsLayerNormalizationStatisticsInFp32)
+{
+  // Activations in the hundreds, whose variance overflows in fp16.
+  const auto max_error = [&]() {
+    return normalizationError(
+      "layer_norm.onnx", "layer_norm_reference.bin", enginePath("layer_norm"), {});
+  };
+  const auto error = max_error();
+  std::cout << "largest error: " << error << std::endl;
+  EXPECT_LT(error, 1e-2F);
+  const auto program = programIn(work_dir_);
+  const auto key = programKey(program);
+  EXPECT_NE(std::find(key.begin(), key.end(), "fp16-excluded reduce_mean rsqrt sqdiff"), key.end());
+
+  // A program cached with no operations kept in fp32 is rebuilt.
+  std::vector<std::string> quantized_key;
+  std::copy_if(key.begin(), key.end(), std::back_inserter(quantized_key), [](const auto & line) {
+    return line.rfind("fp16-excluded", 0) != 0;
+  });
+  {
+    std::ofstream key_out(program.string() + ".key", std::ios::trunc);
+    for (const auto & line : quantized_key) {
+      key_out << line << '\n';
+    }
+  }
+  const auto stale = std::filesystem::last_write_time(program) - std::chrono::hours(1);
+  std::filesystem::last_write_time(program, stale);
+  EXPECT_LT(max_error(), 1e-2F);
+  EXPECT_GT(std::filesystem::last_write_time(program), stale) << "the program was not rebuilt";
+  EXPECT_EQ(programKey(program), key);
+}
+
+TEST_F(MigraphxCommonTest, Fp16KeepsDecomposedLayerNormalizationStatisticsInFp32)
+{
+  const auto error = normalizationError(
+    "decomposed_layer_norm.onnx", "decomposed_layer_norm_reference.bin",
+    enginePath("decomposed_layer_norm"), {});
+  std::cout << "largest error: " << error << std::endl;
+  EXPECT_LT(error, 1e-2F);
+}
+
+TEST_F(MigraphxCommonTest, Fp16KeepsNormalizationStatisticsWithExcludedOperations)
+{
+  const auto error = normalizationError(
+    "layer_norm.onnx", "layer_norm_reference.bin", enginePath("layer_norm"), {"sub", "rsqrt"});
+  std::cout << "largest error: " << error << std::endl;
+  EXPECT_LT(error, 1e-2F);
+  const auto key = programKey(programIn(work_dir_));
+  EXPECT_NE(
+    std::find(key.begin(), key.end(), "fp16-excluded reduce_mean rsqrt sqdiff sub"), key.end());
+}
+
+TEST_F(MigraphxCommonTest, Fp16ModelWithoutNormalizationStatisticsKeepsItsCacheKey)
+{
+  // conv_network.onnx has no normalization: its fp16 program is cached under the key it had
+  // before normalization statistics were kept in fp32, and loaded again.
+  {
+    auto trt = makeConv("fp16", "conv");
+    ASSERT_TRUE(setupConv(*trt));
+  }
+  const auto program = programIn(work_dir_);
+  const auto key = programKey(program);
+  ASSERT_EQ(key.size(), 4U);
+  EXPECT_EQ(key[2], "precision fp16");
+  EXPECT_EQ(key[3].rfind("model ", 0), 0U);
+  const auto built = std::filesystem::last_write_time(program);
+  auto trt = makeConv("fp16", "conv");
+  ASSERT_TRUE(setupConv(*trt));
+  EXPECT_EQ(std::filesystem::last_write_time(program), built) << "the program was rebuilt";
+  EXPECT_LT(runConv(*trt, 8), 1e-2F);
 }
 
 TEST_F(MigraphxCommonTest, Fp16ExclusionsDoNotStopACachedProgramFromLoading)

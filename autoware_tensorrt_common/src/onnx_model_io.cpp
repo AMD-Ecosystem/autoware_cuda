@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <fstream>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -40,9 +41,11 @@ constexpr uint32_t kFixed32 = 5;
 
 // Field numbers from onnx.proto.
 constexpr uint32_t kModelGraph = 7;
+constexpr uint32_t kGraphNode = 1;
 constexpr uint32_t kGraphInitializer = 5;
 constexpr uint32_t kGraphInput = 11;
 constexpr uint32_t kGraphOutput = 12;
+constexpr uint32_t kNodeOpType = 4;
 constexpr uint32_t kTensorName = 8;
 constexpr uint32_t kValueInfoName = 1;
 constexpr uint32_t kValueInfoType = 2;
@@ -290,6 +293,24 @@ bool readInitializerName(WireReader & reader, std::unordered_set<std::string> & 
   return true;
 }
 
+bool readNodeOpType(WireReader & reader, std::set<std::string> & op_types)
+{
+  uint32_t field = 0;
+  uint32_t wire_type = 0;
+  while (reader.next(field, wire_type)) {
+    if (field == kNodeOpType && wire_type == kLengthDelimited) {
+      std::string op_type;
+      if (!reader.string(op_type)) {
+        return false;
+      }
+      op_types.insert(std::move(op_type));
+    } else if (!reader.skip(wire_type)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool readGraph(WireReader & reader, OnnxModelIO & io)
 {
   std::unordered_set<std::string> initializers;
@@ -301,6 +322,8 @@ bool readGraph(WireReader & reader, OnnxModelIO & io)
       read = readMessage(reader, [&io](WireReader & r) { return readValueInfo(r, io.inputs); });
     } else if (field == kGraphOutput && wire_type == kLengthDelimited) {
       read = readMessage(reader, [&io](WireReader & r) { return readValueInfo(r, io.outputs); });
+    } else if (field == kGraphNode && wire_type == kLengthDelimited) {
+      read = readMessage(reader, [&io](WireReader & r) { return readNodeOpType(r, io.op_types); });
     } else if (field == kGraphInitializer && wire_type == kLengthDelimited) {
       read = readMessage(
         reader, [&initializers](WireReader & r) { return readInitializerName(r, initializers); });

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// cspell: ignore asan, migraphx, sramecc, xnack
+// cspell: ignore asan, migraphx, sqdiff, sramecc, xnack
 
 // TrtCommon on AMD GPUs: the ONNX model is compiled and run with MIGraphX. A compiled program
 // takes the place of the TensorRT engine and is cached on disk next to the engine path. Every
@@ -216,18 +216,17 @@ std::optional<std::string> fileFingerprint(const fs::path & path)
 }
 
 /// The key a cached program must match to be loaded instead of rebuilt: what it was compiled
-/// with and from.
+/// with and from. `fp16_excluded` is the operations an fp16 program keeps in fp32.
 std::vector<std::string> cacheKey(
-  const std::string & arch, const TrtCommonConfig & config, const std::string & model)
+  const std::string & arch, const TrtCommonConfig & config, const std::string & model,
+  const std::set<std::string> & fp16_excluded)
 {
   std::vector<std::string> key{
     "migraphx " + migraphxVersion(), "target " + arch, "precision " + config.precision,
     "model " + model};
-  if (config.precision == "fp16" && !config.fp16_excluded_ops.empty()) {
-    std::set<std::string> excluded(
-      config.fp16_excluded_ops.begin(), config.fp16_excluded_ops.end());
+  if (config.precision == "fp16" && !fp16_excluded.empty()) {
     std::string line = "fp16-excluded";
-    for (const auto & op : excluded) {
+    for (const auto & op : fp16_excluded) {
       line += " " + op;
     }
     key.push_back(line);
@@ -427,6 +426,23 @@ std::set<std::string> operationNames(const migraphx::program & program)
 /// An operation name no MIGraphX operation has.
 constexpr const char * kNoOperation = "autoware_tensorrt_common_no_operation";
 
+/// The operations that compute normalization statistics (mean, variance, reciprocal standard
+/// deviation), which fp16 keeps in fp32 in every model, as TensorRT's `INormalizationLayer` does
+/// by default: in fp16 a variance can overflow.
+const std::set<std::string> kNormalizationStatistics{"reduce_mean", "rsqrt", "sqdiff"};
+
+/// ONNX operators from which MIGraphX makes `kNormalizationStatistics` operations.
+const std::set<std::string> kNormalizationOnnxOps{
+  "GroupNormalization", "InstanceNormalization", "LayerNormalization", "MeanVarianceNormalization",
+  "ReduceMean"};
+
+bool mayComputeNormalizationStatistics(const OnnxModelIO & model)
+{
+  return std::any_of(
+    kNormalizationOnnxOps.begin(), kNormalizationOnnxOps.end(),
+    [&model](const std::string & op) { return model.op_types.count(op) > 0; });
+}
+
 /// Parse options that give the inputs the shapes `input_lens`, in model input order. An input
 /// with no shape in the model keeps the one MIGraphX gives it.
 migraphx::onnx_options inputShapeOptions(
@@ -442,15 +458,17 @@ migraphx::onnx_options inputShapeOptions(
 }
 
 /**
- * The operations `quantize_fp16` is to convert so that those in `fp16_excluded_ops` stay fp32:
- * every other operation of the model parsed at `input_lens`. MIGraphX converts them after
- * normalizing and optimizing the program, which can bring in operations the parsed model does not
- * have (a division by a constant becomes a multiplication), so the names come from a parse put
- * through the same passes by a quantization that matches no operation.
+ * The operations `quantize_fp16` is to convert so that those in `fp16_excluded_ops` and in
+ * `kNormalizationStatistics` stay fp32: every other operation of the model parsed at
+ * `input_lens`. MIGraphX converts them after normalizing and optimizing the program, which can
+ * bring in operations the parsed model does not have (a division by a constant becomes a
+ * multiplication), so the names come from a parse put through the same passes by a quantization
+ * that matches no operation. The `kNormalizationStatistics` operations the model has are added to
+ * `excluded`.
  */
 std::set<std::string> fp16OperationNames(
   const TrtCommonConfig & config, const OnnxModelIO & model, const std::vector<Lens> & input_lens,
-  Logger & logger)
+  std::set<std::string> & excluded, Logger & logger)
 {
   auto optimized =
     migraphx::parse_onnx(config.onnx_path.c_str(), inputShapeOptions(model, input_lens));
@@ -464,6 +482,11 @@ std::set<std::string> fp16OperationNames(
         nvinfer1::ILogger::Severity::kWARNING,
         "fp16_excluded_ops names %s, which is not an operation of this model in MIGraphX",
         op.c_str());
+    }
+  }
+  for (const auto & op : kNormalizationStatistics) {
+    if (operations.erase(op) > 0) {
+      excluded.insert(op);
     }
   }
   return operations;
@@ -553,8 +576,11 @@ struct TrtCommon::MigraphxState
   std::vector<void *> addresses;
   //!< Input shapes set by `setInputShape()`, by input index.
   std::vector<std::optional<Lens>> input_shapes;
-  //!< With fp16 and `fp16_excluded_ops`, the operations to convert, listed by `setup()` and used
-  //!< by every compile.
+  //!< With fp16, the operations kept in fp32: `fp16_excluded_ops` and the
+  //!< `kNormalizationStatistics` operations of the model. Set by `setup()`.
+  std::set<std::string> fp16_excluded;
+  //!< With fp16 and operations kept in fp32, the operations to convert, listed by `setup()` and
+  //!< used by every compile.
   std::optional<std::set<std::string>> fp16_operations;
 
   [[nodiscard]] int32_t numInputs() const { return static_cast<int32_t>(model.inputs.size()); }
@@ -750,7 +776,9 @@ struct ProgramBuilder
   const TrtCommonConfig & config;
   const OnnxModelIO & model;
   nvinfer1::IInt8Calibrator * calibrator;
-  //!< With fp16, the operations to convert when some are excluded (`fp16OperationNames`).
+  //!< With fp16, the operations kept in fp32, and the operations to convert when there are any
+  //!< (`fp16OperationNames`).
+  const std::set<std::string> & fp16_excluded;
   const std::optional<std::set<std::string>> & fp16_operations;
   Logger & logger;
 
@@ -782,7 +810,7 @@ struct ProgramBuilder
 
   void quantizeFp16(migraphx::program & program) const
   {
-    if (config.fp16_excluded_ops.empty()) {
+    if (fp16_excluded.empty()) {
       migraphx::quantize_fp16(program);
       return;
     }
@@ -1163,21 +1191,30 @@ bool TrtCommon::setup(ProfileDimsPtr profile_dims, NetworkIOPtr network_io)
   }
 
   // Listed here, before inference starts, because listing them redirects std::cout; this reads
-  // the model also when the cached program is loaded. Operations MIGraphX brings in only at other
-  // input shapes stay fp32 in the programs compiled for those. Without the list a cached program
-  // still loads and runs, but nothing can be compiled.
+  // the model also when the cached program is loaded. A model with no `fp16_excluded_ops` is
+  // listed only when it may have normalization statistics to keep in fp32. Operations MIGraphX
+  // brings in only at other input shapes stay fp32 in the programs compiled for those. Without the
+  // list a cached program still loads and runs, but nothing can be compiled with
+  // `fp16_excluded_ops`; a model without them is quantized whole.
+  migraphx_->fp16_excluded.clear();
   migraphx_->fp16_operations.reset();
-  if (trt_config_->precision == "fp16" && !trt_config_->fp16_excluded_ops.empty()) {
-    try {
-      migraphx_->fp16_operations = fp16OperationNames(
-        *trt_config_, migraphx_->model, optimalInputLens(migraphx_->model, profile_dims_.get()),
-        *logger_);
-    } catch (const std::exception & e) {
-      logger_->log(
-        nvinfer1::ILogger::Severity::kWARNING,
-        "Fail to list the operations of the model, so it cannot be compiled with "
-        "fp16_excluded_ops: %s",
-        e.what());
+  if (trt_config_->precision == "fp16") {
+    const auto & package_excluded = trt_config_->fp16_excluded_ops;
+    migraphx_->fp16_excluded.insert(package_excluded.begin(), package_excluded.end());
+    if (!package_excluded.empty() || mayComputeNormalizationStatistics(migraphx_->model)) {
+      try {
+        migraphx_->fp16_operations = fp16OperationNames(
+          *trt_config_, migraphx_->model, optimalInputLens(migraphx_->model, profile_dims_.get()),
+          migraphx_->fp16_excluded, *logger_);
+      } catch (const std::exception & e) {
+        if (!package_excluded.empty()) {
+          logger_->log(
+            nvinfer1::ILogger::Severity::kWARNING,
+            "Fail to list the operations of the model, so it cannot be compiled with "
+            "fp16_excluded_ops: %s",
+            e.what());
+        }
+      }
     }
   }
 
@@ -1507,8 +1544,8 @@ bool TrtCommon::enqueueV3(cudaStream_t stream)
       }
     }
     try {
-      const ProgramBuilder builder{
-        *trt_config_, state.model, nullptr, state.fp16_operations, *logger_};
+      const ProgramBuilder builder{*trt_config_,        state.model,           nullptr,
+                                   state.fp16_excluded, state.fp16_operations, *logger_};
       compiled =
         describeProgram(builder.compile(input_lens), state.model, state.output_dims, empty_outputs);
     } catch (const std::exception & e) {
@@ -1653,8 +1690,8 @@ bool TrtCommon::buildEngineFromOnnx()
 
   std::shared_ptr<CompiledProgram> compiled;
   try {
-    const ProgramBuilder builder{
-      *trt_config_, state.model, int8_calibrator_, state.fp16_operations, *logger_};
+    const ProgramBuilder builder{*trt_config_,        state.model,           int8_calibrator_,
+                                 state.fp16_excluded, state.fp16_operations, *logger_};
     compiled = describeProgram(builder.compile(input_lens), state.model, state.output_dims);
   } catch (const std::exception & e) {
     logger_->log(nvinfer1::ILogger::Severity::kERROR, "Fail to build engine: %s", e.what());
@@ -1674,7 +1711,8 @@ bool TrtCommon::buildEngineFromOnnx()
     logger_->log(nvinfer1::ILogger::Severity::kERROR, "Fail to save engine: %s", e.what());
     return false;
   }
-  for (const auto & line : cacheKey(state.arch, *trt_config_, state.model_fingerprint)) {
+  for (const auto & line :
+       cacheKey(state.arch, *trt_config_, state.model_fingerprint, state.fp16_excluded)) {
     key_file << line << '\n';
   }
   for (const auto & line : profile_lines) {
@@ -1698,7 +1736,8 @@ bool TrtCommon::validateEngine()
   for (std::string line; std::getline(key_file, line) && line.rfind(kProfilePrefix, 0) != 0;) {
     key.push_back(line);
   }
-  const auto expected = cacheKey(migraphx_->arch, *trt_config_, migraphx_->model_fingerprint);
+  const auto expected =
+    cacheKey(migraphx_->arch, *trt_config_, migraphx_->model_fingerprint, migraphx_->fp16_excluded);
   logger_->log(
     nvinfer1::ILogger::Severity::kINFO, "Program was compiled for: %s",
     key.empty() ? "(no key)" : key.front().c_str());
