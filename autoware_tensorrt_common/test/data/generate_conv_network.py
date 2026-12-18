@@ -19,7 +19,9 @@ shape, unsqueezed_scalar_declared.onnx one whose rank MIGraphX does not keep, an
 nonzero_squeezed.onnx and nonzero_squeezed_1d.onnx ones MIGraphX gives a dynamic shape though the
 input is static: the backend refuses all of these. scalar_scale.onnx takes a scalar input.
 activations.onnx and scaled_sigmoid.onnx check that operations can be kept out of fp16, and
-layer_norm.onnx and decomposed_layer_norm.onnx that fp16 keeps normalization statistics in fp32;
+layer_norm.onnx, decomposed_layer_norm.onnx, nested_if_layer_norm.onnx (a LayerNormalization in If
+branches two levels down), simplified_layer_norm.onnx and skip_simplified_layer_norm.onnx (ONNX
+Runtime's contrib operators) that fp16 keeps normalization statistics in fp32;
 rows_scaled.onnx and rows.onnx take inputs with no rows, and custom_op_network.onnx calls an
 operator that a plugin library registers. transposed_conv.onnx returns an output that MIGraphX lays
 out row-major only when asked to, and many_outputs.onnx returns twelve, which MIGraphX names
@@ -60,8 +62,9 @@ def test_input(shape):
     return (((np.arange(count) * 37) % 101) / 101.0 - 0.5).astype(np.float32).reshape(shape)
 
 
-def save(model, name):
-    onnx.checker.check_model(model)
+def save(model, name, check=True):
+    if check:
+        onnx.checker.check_model(model)
     onnx.save(model, str(here.with_name(name)))
 
 
@@ -268,6 +271,99 @@ deviation = normalized_input - normalized_input.mean(axis=1, keepdims=True)
 variance = (deviation**2).mean(axis=1, keepdims=True)
 save_reference([deviation / np.sqrt(variance + 1e-5)], "layer_norm_reference.bin")
 save_reference([deviation / np.sqrt(variance)], "decomposed_layer_norm_reference.bin")
+
+
+def layer_norm_branches(name, depth):
+    """An If on `condition` whose branches hold a LayerNormalization `depth` levels down."""
+    branch_outputs = []
+    for branch in ("then", "else"):
+        branch_name = f"{name}_{branch}"
+        if depth == 1:
+            node = helper.make_node(
+                "LayerNormalization", ["x", "scale", "bias"], [branch_name], axis=-1
+            )
+        else:
+            node = layer_norm_branches(branch_name, depth - 1)
+            node.output[0] = branch_name
+        branch_outputs.append(
+            helper.make_graph(
+                nodes=[node],
+                name=branch_name,
+                inputs=[],
+                outputs=[
+                    helper.make_tensor_value_info(
+                        branch_name, TensorProto.FLOAT, [ACTIVATION_ROWS, NORMALIZED_COLUMNS]
+                    )
+                ],
+            )
+        )
+    return helper.make_node(
+        "If", ["condition"], [name], then_branch=branch_outputs[0], else_branch=branch_outputs[1]
+    )
+
+
+nested_if = layer_norm_branches("y", 2)
+nested_if = helper.make_graph(
+    nodes=[nested_if],
+    name="nested_if_layer_norm",
+    inputs=[normalized_info],
+    outputs=[normalized_output],
+    initializer=[
+        numpy_helper.from_array(np.ones((NORMALIZED_COLUMNS,), np.float32), "scale"),
+        numpy_helper.from_array(np.zeros((NORMALIZED_COLUMNS,), np.float32), "bias"),
+        numpy_helper.from_array(np.array(True), "condition"),
+    ],
+)
+model = helper.make_model(nested_if, opset_imports=[helper.make_opsetid("", 17)])
+model.ir_version = 9
+save(model, "nested_if_layer_norm.onnx")
+
+# SimplifiedLayerNormalization is in ONNX Runtime's default domain, which the checker does not
+# know, and SkipSimplifiedLayerNormalization in com.microsoft (the skip input is zero here).
+simplified = helper.make_graph(
+    nodes=[
+        helper.make_node(
+            "SimplifiedLayerNormalization", ["x", "scale"], ["y"], axis=-1, epsilon=1e-5
+        )
+    ],
+    name="simplified_layer_norm",
+    inputs=[normalized_info],
+    outputs=[normalized_output],
+    initializer=[numpy_helper.from_array(np.ones((NORMALIZED_COLUMNS,), np.float32), "scale")],
+)
+model = helper.make_model(simplified, opset_imports=[helper.make_opsetid("", 17)])
+model.ir_version = 9
+save(model, "simplified_layer_norm.onnx", check=False)
+skip_simplified = helper.make_graph(
+    nodes=[
+        helper.make_node(
+            "SkipSimplifiedLayerNormalization",
+            ["x", "skip", "scale"],
+            ["y"],
+            domain="com.microsoft",
+            epsilon=1e-5,
+        )
+    ],
+    name="skip_simplified_layer_norm",
+    inputs=[normalized_info],
+    outputs=[normalized_output],
+    initializer=[
+        numpy_helper.from_array(
+            np.zeros((ACTIVATION_ROWS, NORMALIZED_COLUMNS), np.float32), "skip"
+        ),
+        numpy_helper.from_array(np.ones((NORMALIZED_COLUMNS,), np.float32), "scale"),
+    ],
+)
+model = helper.make_model(
+    skip_simplified,
+    opset_imports=[helper.make_opsetid("", 17), helper.make_opsetid("com.microsoft", 1)],
+)
+model.ir_version = 9
+save(model, "skip_simplified_layer_norm.onnx")
+mean_square = (normalized_input**2).mean(axis=1, keepdims=True)
+save_reference(
+    [normalized_input / np.sqrt(mean_square + 1e-5)], "simplified_layer_norm_reference.bin"
+)
 
 # Max pooling of x [1, 2, height, 8] over 2x2 windows with stride 2, and over 1x1 windows with a
 # stride of 300 rows: the output heights are floor divisions of the dynamic height.

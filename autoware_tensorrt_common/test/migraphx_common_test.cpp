@@ -933,6 +933,34 @@ TEST_F(MigraphxCommonTest, Fp16KeepsNormalizationStatisticsWithExcludedOperation
     std::find(key.begin(), key.end(), "fp16-excluded reduce_mean rsqrt sqdiff sub"), key.end());
 }
 
+TEST_F(MigraphxCommonTest, Fp16KeepsNormalizationStatisticsOfSubgraphsInFp32)
+{
+  // The LayerNormalization is in If branches two levels below the main graph.
+  const auto error = normalizationError(
+    "nested_if_layer_norm.onnx", "layer_norm_reference.bin", enginePath("nested_if_layer_norm"),
+    {});
+  std::cout << "largest error: " << error << std::endl;
+  EXPECT_LT(error, 1e-2F);
+  const auto key = programKey(programIn(work_dir_));
+  EXPECT_NE(std::find(key.begin(), key.end(), "fp16-excluded reduce_mean rsqrt sqdiff"), key.end());
+}
+
+TEST_F(MigraphxCommonTest, Fp16KeepsSimplifiedLayerNormalizationStatisticsInFp32)
+{
+  // ONNX Runtime's contrib operators, in the default domain and in com.microsoft.
+  for (const std::string name : {"simplified_layer_norm", "skip_simplified_layer_norm"}) {
+    const auto dir = work_dir_ / name;
+    std::filesystem::create_directories(dir);
+    const auto error = normalizationError(
+      name + ".onnx", "simplified_layer_norm_reference.bin", (dir / "model.engine").string(), {});
+    std::cout << name << " largest error: " << error << std::endl;
+    EXPECT_LT(error, 1e-2F) << name;
+    const auto key = programKey(programIn(dir));
+    EXPECT_NE(std::find(key.begin(), key.end(), "fp16-excluded reduce_mean rsqrt"), key.end())
+      << name;
+  }
+}
+
 TEST_F(MigraphxCommonTest, Fp16ModelWithoutNormalizationStatisticsKeepsItsCacheKey)
 {
   // conv_network.onnx has no normalization: its fp16 program is cached under the key it had
@@ -977,6 +1005,36 @@ TEST_F(MigraphxCommonTest, Fp16ExclusionsDoNotStopACachedProgramFromLoading)
   EXPECT_LT(runConv(*cached, 8), 1e-2F);
   std::filesystem::remove(programIn(dir));
   EXPECT_FALSE(setupConv(*uncached));
+}
+
+TEST_F(MigraphxCommonTest, Fp16ListingFailureIsLogged)
+{
+  // If setup() cannot list the operations (here the model is gone after construction), it says so,
+  // with or without fp16_excluded_ops. Only fp16_excluded_ops are then known to be kept in fp32, so
+  // a cached program that keeps normalization statistics in fp32 is rebuilt, which fails here.
+  const std::vector<std::pair<std::vector<std::string>, std::string>> cases{
+    {{}, "so it is compiled with every operation in fp16, normalization statistics included"},
+    {{"sub"}, "so it cannot be compiled with fp16_excluded_ops"},
+  };
+  for (const auto & [excluded, consequence] : cases) {
+    const auto dir = work_dir_ / ("listing" + std::to_string(excluded.size()));
+    const auto model = dir / "model.onnx";
+    placeModel("layer_norm.onnx", model);
+    const auto make = [&]() {
+      TrtCommonConfig config(model.string(), "fp16", (dir / "model.engine").string(), 1ULL << 26U);
+      config.fp16_excluded_ops = excluded;
+      return std::make_unique<TrtCommon>(config);
+    };
+    {
+      auto trt = make();
+      ASSERT_TRUE(trt->setup());
+    }
+    auto cached = make();
+    std::filesystem::remove(model);
+    expectRefused(
+      [&]() { return cached->setup(); },
+      "Fail to list the operations of the model, " + consequence);
+  }
 }
 
 namespace

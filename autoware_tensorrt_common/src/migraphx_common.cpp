@@ -431,10 +431,17 @@ constexpr const char * kNoOperation = "autoware_tensorrt_common_no_operation";
 /// by default: in fp16 a variance can overflow.
 const std::set<std::string> kNormalizationStatistics{"reduce_mean", "rsqrt", "sqdiff"};
 
-/// ONNX operators from which MIGraphX makes `kNormalizationStatistics` operations.
+/// ONNX operators from which MIGraphX makes `kNormalizationStatistics` operations, in any domain
+/// (ONNX Runtime's contrib operators included), in the main graph or a subgraph.
 const std::set<std::string> kNormalizationOnnxOps{
-  "GroupNormalization", "InstanceNormalization", "LayerNormalization", "MeanVarianceNormalization",
-  "ReduceMean"};
+  "GroupNormalization",
+  "InstanceNormalization",
+  "LayerNormalization",
+  "MeanVarianceNormalization",
+  "ReduceMean",
+  "SimplifiedLayerNormalization",
+  "SkipLayerNormalization",
+  "SkipSimplifiedLayerNormalization"};
 
 bool mayComputeNormalizationStatistics(const OnnxModelIO & model)
 {
@@ -1194,8 +1201,9 @@ bool TrtCommon::setup(ProfileDimsPtr profile_dims, NetworkIOPtr network_io)
   // the model also when the cached program is loaded. A model with no `fp16_excluded_ops` is
   // listed only when it may have normalization statistics to keep in fp32. Operations MIGraphX
   // brings in only at other input shapes stay fp32 in the programs compiled for those. Without the
-  // list a cached program still loads and runs, but nothing can be compiled with
-  // `fp16_excluded_ops`; a model without them is quantized whole.
+  // list only `fp16_excluded_ops` are known to be kept in fp32, so a cached program keeping
+  // normalization statistics in fp32 does not match its key and is rebuilt: with
+  // `fp16_excluded_ops` nothing can be compiled, and without them the model is quantized whole.
   migraphx_->fp16_excluded.clear();
   migraphx_->fp16_operations.reset();
   if (trt_config_->precision == "fp16") {
@@ -1207,13 +1215,13 @@ bool TrtCommon::setup(ProfileDimsPtr profile_dims, NetworkIOPtr network_io)
           *trt_config_, migraphx_->model, optimalInputLens(migraphx_->model, profile_dims_.get()),
           migraphx_->fp16_excluded, *logger_);
       } catch (const std::exception & e) {
-        if (!package_excluded.empty()) {
-          logger_->log(
-            nvinfer1::ILogger::Severity::kWARNING,
-            "Fail to list the operations of the model, so it cannot be compiled with "
-            "fp16_excluded_ops: %s",
-            e.what());
-        }
+        logger_->log(
+          nvinfer1::ILogger::Severity::kWARNING,
+          "Fail to list the operations of the model, so %s: %s",
+          package_excluded.empty()
+            ? "it is compiled with every operation in fp16, normalization statistics included"
+            : "it cannot be compiled with fp16_excluded_ops",
+          e.what());
       }
     }
   }

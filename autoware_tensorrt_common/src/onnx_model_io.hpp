@@ -40,7 +40,7 @@ struct OnnxTensor
 
 /**
  * @brief The inputs and outputs of an ONNX model's main graph, in the order the model lists them,
- * and the operator types of its nodes.
+ * and the operator types of its nodes and of the nodes of its subgraphs.
  *
  * Graph inputs that are initializers (weights) are not inputs here.
  */
@@ -48,15 +48,16 @@ struct OnnxModelIO
 {
   std::vector<OnnxTensor> inputs;
   std::vector<OnnxTensor> outputs;
-  //!< `op_type` of each node of the main graph (not of subgraphs).
+  //!< `op_type` of each node of the main graph and of its subgraphs, at any depth.
   std::set<std::string> op_types;
 };
 
 /**
  * @brief Read the graph inputs and outputs of an ONNX model file.
  *
- * Only the graph's input, output and initializer names and its nodes' operator types are
- * decoded; weights and the rest of the nodes are skipped without being read into memory.
+ * Only the graph's input, output and initializer names and the operator types of its nodes and
+ * subgraph nodes are decoded; weights and the rest of the nodes are skipped without being read
+ * into memory.
  *
  * @param[in] path ONNX model path.
  * @return The model IO, or nullopt if the file cannot be read or is not an ONNX model.

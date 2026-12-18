@@ -46,6 +46,9 @@ constexpr uint32_t kGraphInitializer = 5;
 constexpr uint32_t kGraphInput = 11;
 constexpr uint32_t kGraphOutput = 12;
 constexpr uint32_t kNodeOpType = 4;
+constexpr uint32_t kNodeAttribute = 5;
+constexpr uint32_t kAttributeGraph = 6;
+constexpr uint32_t kAttributeGraphs = 11;
 constexpr uint32_t kTensorName = 8;
 constexpr uint32_t kValueInfoName = 1;
 constexpr uint32_t kValueInfoType = 2;
@@ -54,6 +57,10 @@ constexpr uint32_t kTensorTypeElemType = 1;
 constexpr uint32_t kTensorTypeShape = 2;
 constexpr uint32_t kShapeDim = 1;
 constexpr uint32_t kDimValue = 1;
+
+// Subgraphs nested deeper than this are not read: at 100 nested messages, protobuf's default
+// limit, a model holds 32 levels of subgraphs.
+constexpr int kMaxSubgraphDepth = 32;
 
 /// Reads protobuf fields from a byte range of a stream, seeking over the ones it skips.
 class WireReader
@@ -293,18 +300,70 @@ bool readInitializerName(WireReader & reader, std::unordered_set<std::string> & 
   return true;
 }
 
-bool readNodeOpType(WireReader & reader, std::set<std::string> & op_types)
+bool readNodeOpTypes(WireReader & reader, std::set<std::string> & op_types, int depth);
+
+/// The operator types of the nodes of a subgraph (`If` branches, `Loop` and `Scan` bodies).
+bool readSubgraphOpTypes(WireReader & reader, std::set<std::string> & op_types, int depth)
 {
   uint32_t field = 0;
   uint32_t wire_type = 0;
   while (reader.next(field, wire_type)) {
+    bool read = true;
+    if (field == kGraphNode && wire_type == kLengthDelimited) {
+      read = readMessage(
+        reader, [&op_types, depth](WireReader & r) { return readNodeOpTypes(r, op_types, depth); });
+    } else {
+      read = reader.skip(wire_type);
+    }
+    if (!read) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool readAttributeOpTypes(WireReader & reader, std::set<std::string> & op_types, int depth)
+{
+  uint32_t field = 0;
+  uint32_t wire_type = 0;
+  while (reader.next(field, wire_type)) {
+    bool read = true;
+    if ((field == kAttributeGraph || field == kAttributeGraphs) && wire_type == kLengthDelimited) {
+      read = readMessage(reader, [&op_types, depth](WireReader & r) {
+        return readSubgraphOpTypes(r, op_types, depth + 1);
+      });
+    } else {
+      read = reader.skip(wire_type);
+    }
+    if (!read) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// The operator type of a node at subgraph depth `depth` and those of the nodes of its subgraphs.
+bool readNodeOpTypes(WireReader & reader, std::set<std::string> & op_types, int depth)
+{
+  uint32_t field = 0;
+  uint32_t wire_type = 0;
+  while (reader.next(field, wire_type)) {
+    bool read = true;
     if (field == kNodeOpType && wire_type == kLengthDelimited) {
       std::string op_type;
       if (!reader.string(op_type)) {
         return false;
       }
       op_types.insert(std::move(op_type));
-    } else if (!reader.skip(wire_type)) {
+    } else if (
+      field == kNodeAttribute && wire_type == kLengthDelimited && depth < kMaxSubgraphDepth) {
+      read = readMessage(reader, [&op_types, depth](WireReader & r) {
+        return readAttributeOpTypes(r, op_types, depth);
+      });
+    } else {
+      read = reader.skip(wire_type);
+    }
+    if (!read) {
       return false;
     }
   }
@@ -323,7 +382,8 @@ bool readGraph(WireReader & reader, OnnxModelIO & io)
     } else if (field == kGraphOutput && wire_type == kLengthDelimited) {
       read = readMessage(reader, [&io](WireReader & r) { return readValueInfo(r, io.outputs); });
     } else if (field == kGraphNode && wire_type == kLengthDelimited) {
-      read = readMessage(reader, [&io](WireReader & r) { return readNodeOpType(r, io.op_types); });
+      read =
+        readMessage(reader, [&io](WireReader & r) { return readNodeOpTypes(r, io.op_types, 0); });
     } else if (field == kGraphInitializer && wire_type == kLengthDelimited) {
       read = readMessage(
         reader, [&initializers](WireReader & r) { return readInitializerName(r, initializers); });
