@@ -961,6 +961,24 @@ TEST_F(MigraphxCommonTest, Fp16KeepsSimplifiedLayerNormalizationStatisticsInFp32
   }
 }
 
+TEST_F(MigraphxCommonTest, Fp16ModelWithoutNormalizationKeepsOnlyExcludedOperationsInFp32)
+{
+  // reciprocal_root_sigmoid.onnx has no normalization node, so its rsqrt stays fp16 and only the
+  // operation the caller names is kept in fp32.
+  TrtCommonConfig config(
+    (kDataDir / "reciprocal_root_sigmoid.onnx").string(), "fp16",
+    enginePath("reciprocal_root_sigmoid"), 1ULL << 26U);
+  config.fp16_excluded_ops = {"sigmoid"};
+  TrtCommon trt(config);
+  ASSERT_TRUE(trt.setup());
+  const auto key = programKey(programIn(work_dir_));
+  std::vector<std::string> excluded;
+  std::copy_if(key.begin(), key.end(), std::back_inserter(excluded), [](const auto & line) {
+    return line.rfind("fp16-excluded", 0) == 0;
+  });
+  EXPECT_EQ(excluded, std::vector<std::string>{"fp16-excluded sigmoid"});
+}
+
 TEST_F(MigraphxCommonTest, Fp16ModelWithoutNormalizationStatisticsKeepsItsCacheKey)
 {
   // conv_network.onnx has no normalization: its fp16 program is cached under the key it had

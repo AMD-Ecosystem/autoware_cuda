@@ -427,8 +427,8 @@ std::set<std::string> operationNames(const migraphx::program & program)
 constexpr const char * kNoOperation = "autoware_tensorrt_common_no_operation";
 
 /// The operations that compute normalization statistics (mean, variance, reciprocal standard
-/// deviation), which fp16 keeps in fp32 in every model, as TensorRT's `INormalizationLayer` does
-/// by default: in fp16 a variance can overflow.
+/// deviation), which fp16 keeps in fp32 in a model with a `kNormalizationOnnxOps` node, as
+/// TensorRT's `INormalizationLayer` does by default: in fp16 a variance can overflow.
 const std::set<std::string> kNormalizationStatistics{"reduce_mean", "rsqrt", "sqdiff"};
 
 /// ONNX operators from which MIGraphX makes `kNormalizationStatistics` operations, in any domain
@@ -470,8 +470,8 @@ migraphx::onnx_options inputShapeOptions(
  * `input_lens`. MIGraphX converts them after normalizing and optimizing the program, which can
  * bring in operations the parsed model does not have (a division by a constant becomes a
  * multiplication), so the names come from a parse put through the same passes by a quantization
- * that matches no operation. The `kNormalizationStatistics` operations the model has are added to
- * `excluded`.
+ * that matches no operation. When the model has a `kNormalizationOnnxOps` node, the
+ * `kNormalizationStatistics` operations it has are added to `excluded`.
  */
 std::set<std::string> fp16OperationNames(
   const TrtCommonConfig & config, const OnnxModelIO & model, const std::vector<Lens> & input_lens,
@@ -491,9 +491,11 @@ std::set<std::string> fp16OperationNames(
         op.c_str());
     }
   }
-  for (const auto & op : kNormalizationStatistics) {
-    if (operations.erase(op) > 0) {
-      excluded.insert(op);
+  if (mayComputeNormalizationStatistics(model)) {
+    for (const auto & op : kNormalizationStatistics) {
+      if (operations.erase(op) > 0) {
+        excluded.insert(op);
+      }
     }
   }
   return operations;

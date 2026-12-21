@@ -21,7 +21,8 @@ input is static: the backend refuses all of these. scalar_scale.onnx takes a sca
 activations.onnx and scaled_sigmoid.onnx check that operations can be kept out of fp16, and
 layer_norm.onnx, decomposed_layer_norm.onnx, nested_if_layer_norm.onnx (a LayerNormalization in If
 branches two levels down), simplified_layer_norm.onnx and skip_simplified_layer_norm.onnx (ONNX
-Runtime's contrib operators) that fp16 keeps normalization statistics in fp32;
+Runtime's contrib operators) that fp16 keeps normalization statistics in fp32, and
+reciprocal_root_sigmoid.onnx, whose reciprocal square root is in no normalization, that it does not;
 rows_scaled.onnx and rows.onnx take inputs with no rows, and custom_op_network.onnx calls an
 operator that a plugin library registers. transposed_conv.onnx returns an output that MIGraphX lays
 out row-major only when asked to, and many_outputs.onnx returns twelve, which MIGraphX names
@@ -364,6 +365,22 @@ mean_square = (normalized_input**2).mean(axis=1, keepdims=True)
 save_reference(
     [normalized_input / np.sqrt(mean_square + 1e-5)], "simplified_layer_norm_reference.bin"
 )
+
+# A reciprocal square root with no normalization node, which MIGraphX makes `rsqrt`.
+reciprocal_root = helper.make_graph(
+    nodes=[
+        helper.make_node("Abs", ["x"], ["magnitude"]),
+        helper.make_node("Sqrt", ["magnitude"], ["root"]),
+        helper.make_node("Reciprocal", ["root"], ["reciprocal_root"]),
+        helper.make_node("Sigmoid", ["reciprocal_root"], ["y"]),
+    ],
+    name="reciprocal_root_sigmoid",
+    inputs=[normalized_info],
+    outputs=[normalized_output],
+)
+model = helper.make_model(reciprocal_root, opset_imports=[helper.make_opsetid("", 17)])
+model.ir_version = 9
+save(model, "reciprocal_root_sigmoid.onnx")
 
 # Max pooling of x [1, 2, height, 8] over 2x2 windows with stride 2, and over 1x1 windows with a
 # stride of 300 rows: the output heights are floor divisions of the dynamic height.
