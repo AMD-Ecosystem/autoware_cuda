@@ -31,6 +31,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -44,8 +45,11 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1333,6 +1337,85 @@ std::unique_ptr<std::vector<ProfileDims>> rowsProfile()
     std::vector<ProfileDims>{ProfileDims("x", {2, {1, 4}}, {2, {8, 4}}, {2, {64, 4}})});
 }
 }  // namespace
+
+TEST_F(MigraphxCommonTest, LogsOfOtherThreadsStayOutOfTheListing)
+{
+  // setup() redirects std::cout to read the operations of an fp16 model from what MIGraphX prints.
+  // Meanwhile another thread logs, and runs a model at new input shapes, each of which it compiles
+  // and logs. Every message must reach stdout whole, and none may change what the listing finds: an
+  // operation it misses gives a warning or another cache key.
+  const auto dir = work_dir_ / "listing";
+  std::filesystem::create_directories(dir);
+  const auto listed = [&dir]() {
+    TrtCommonConfig config(
+      (kDataDir / "layer_norm.onnx").string(), "fp16", (dir / "model.engine").string(),
+      1ULL << 26U);
+    config.fp16_excluded_ops = {"sub"};
+    return std::make_unique<TrtCommon>(config);
+  };
+  ASSERT_TRUE(listed()->setup());
+  const auto program = programIn(dir);
+  const auto key = programKey(program);
+  const auto built = std::filesystem::last_write_time(program);
+
+  auto running = std::make_unique<TrtCommon>(TrtCommonConfig(
+    (kDataDir / "rows_relu.onnx").string(), "fp32", enginePath("rows_relu"), 1ULL << 26U));
+  ASSERT_TRUE(running->setup(rowsProfile(), nullptr));
+
+  constexpr int kListings = 25;
+  constexpr int64_t kNewShapes = 5;
+  const auto message = [](const std::size_t i) {
+    return "message " + std::to_string(i) + " of the other thread";
+  };
+  std::atomic<bool> listing_done{false};
+  std::atomic<bool> compiling_done{false};
+  std::size_t messages = 0;
+  ::testing::internal::CaptureStdout();
+  ::testing::internal::CaptureStderr();
+  std::thread other([&]() {
+    const auto logger = running->getLogger();
+    int64_t shapes = 0;
+    while (!listing_done || shapes < kNewShapes) {
+      if (shapes < kNewShapes) {
+        const auto rows = 10 + shapes;
+        expectRelu(runRows(*running, rows, {rows, 4}), rows);
+        compiling_done = ++shapes == kNewShapes;
+      }
+      for (int i = 0; i < 100; ++i) {
+        logger->log(nvinfer1::ILogger::Severity::kINFO, "%s", message(messages++).c_str());
+      }
+    }
+  });
+  bool set_up = true;
+  for (int listings = 0; listings < kListings;) {
+    // Counted once the other thread only logs, so that many of its messages meet a listing.
+    listings += compiling_done ? 1 : 0;
+    set_up = listed()->setup() && set_up;
+  }
+  listing_done = true;
+  other.join();
+  const auto errors = ::testing::internal::GetCapturedStderr();
+  const auto output = ::testing::internal::GetCapturedStdout();
+
+  EXPECT_TRUE(set_up);
+  EXPECT_EQ(errors.find("is not an operation of this model"), std::string::npos) << errors;
+  EXPECT_EQ(errors.find("Fail to list the operations"), std::string::npos) << errors;
+  EXPECT_EQ(programKey(program), key);
+  EXPECT_EQ(std::filesystem::last_write_time(program), built) << "the program was rebuilt";
+  std::set<std::string> lines;
+  std::size_t compiled = 0;
+  std::istringstream stream(output);
+  for (std::string line; std::getline(stream, line);) {
+    compiled += line.rfind("[I] [TRT] Compiling the model for new input shapes", 0) == 0 ? 1 : 0;
+    lines.insert(line);
+  }
+  EXPECT_EQ(compiled, static_cast<std::size_t>(kNewShapes));
+  std::size_t missing = 0;
+  for (std::size_t i = 0; i < messages; ++i) {
+    missing += lines.count("[I] [TRT] " + message(i)) == 0 ? 1 : 0;
+  }
+  EXPECT_EQ(missing, 0U) << "of " << messages << " messages";
+}
 
 TEST_F(MigraphxCommonTest, OutputsWhoseRankMigraphxCannotKeepAreRefused)
 {

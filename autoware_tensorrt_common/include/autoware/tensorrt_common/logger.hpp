@@ -31,6 +31,9 @@
 #include <cstdio>
 #include <ctime>
 #include <iostream>
+#ifdef AUTOWARE_TENSORRT_COMMON_MIGRAPHX
+#include <mutex>
+#endif
 #include <ostream>
 #include <sstream>
 #include <string>
@@ -42,6 +45,13 @@ namespace autoware
 namespace tensorrt_common
 {
 using Severity = nvinfer1::ILogger::Severity;
+
+#ifdef AUTOWARE_TENSORRT_COMMON_MIGRAPHX
+/// Held for every write of the logger, and by TrtCommon::setup() while it redirects std::cout to
+/// read what MIGraphX prints. Writes to std::cerr take it too, because they flush std::cout. It is
+/// defined in the library, so that every library that includes this header locks the same mutex.
+std::mutex & consoleMutex();
+#endif
 
 class LogStreamConsumerBuffer : public std::stringbuf
 {
@@ -76,6 +86,9 @@ public:
   void putOutput()
   {
     if (mShouldLog) {
+#ifdef AUTOWARE_TENSORRT_COMMON_MIGRAPHX
+      const std::lock_guard<std::mutex> lock(consoleMutex());
+#endif
       // prepend timestamp
       // std::time_t timestamp = std::time(nullptr);
       // tm* tm_local = std::localtime(&timestamp);
@@ -500,6 +513,9 @@ private:
   //!
   static void reportTestResult(const TestAtom & testAtom, TestResult result)
   {
+#ifdef AUTOWARE_TENSORRT_COMMON_MIGRAPHX
+    const std::lock_guard<std::mutex> lock(consoleMutex());
+#endif
     severityOstream(Severity::kINFO) << "&&&& " << testResultString(result) << " " << testAtom.mName
                                      << " # " << testAtom.mCmdline << std::endl;
   }

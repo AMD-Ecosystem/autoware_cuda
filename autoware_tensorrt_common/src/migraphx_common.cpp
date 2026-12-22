@@ -381,15 +381,15 @@ std::optional<std::vector<bool>> emptyOutputs(
  * Names of the operations in `program`, read from its printed form: the MIGraphX API lists them
  * nowhere else. Printing shows any constant of more than ten elements as "{ ... }", so the text
  * grows with the graph and not with the weights. MIGraphX prints to std::cout, whose buffer is
- * swapped meanwhile, so no other thread may use std::cout during the call: that would be a data
- * race on the stream. It is called only from setup().
+ * swapped meanwhile under the mutex that the logger holds for each write. Anything else that uses
+ * std::cout in another thread during the call is a data race on the stream. It is called only from
+ * setup().
  */
 std::set<std::string> operationNames(const migraphx::program & program)
 {
-  static std::mutex print_mutex;
   std::ostringstream text;
   {
-    const std::lock_guard<std::mutex> lock(print_mutex);
+    const std::lock_guard<std::mutex> lock(consoleMutex());
     std::cout.flush();
     auto * const previous = std::cout.rdbuf(text.rdbuf());
     try {
@@ -512,6 +512,12 @@ fs::path migraphxProgramPath(const TrtCommonConfig & config, const std::string &
   return path.replace_filename(path.stem().string() + "." + gfx + "." + config.precision + ".mxr");
 }
 }  // namespace
+
+std::mutex & consoleMutex()
+{
+  static std::mutex mutex;
+  return mutex;
+}
 
 /**
  * @brief A compiled MIGraphX program and how its parameters bind to the model's IO tensors.
